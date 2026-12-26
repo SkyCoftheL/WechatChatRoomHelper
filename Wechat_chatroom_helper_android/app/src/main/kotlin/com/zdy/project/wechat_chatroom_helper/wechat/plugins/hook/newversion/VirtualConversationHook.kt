@@ -58,6 +58,8 @@ object VirtualConversationHook {
     private const val CLS_CLICK = "com.tencent.mm.ui.conversation.z2"
     private const val CLS_CLICK_CALLBACK = "com.tencent.mm.ui.conversation.u2"
     private const val CLS_UNREAD_TYPE = "com.tencent.mm.ui.conversation.c4"
+    /** 官方免打扰判断工具类：o61.e2.U(username) 返回该会话是否开启了「消息免打扰」 */
+    private const val CLS_E2 = "o61.e2"
     private const val CLS_OB = "com.tencent.mm.ui.conversation.ob"
     private const val CLS_NO_MEASURED_TEXT_VIEW = "com.tencent.mm.ui.base.NoMeasuredTextView"
     private const val CLS_WE_IMAGE_VIEW = "com.tencent.mm.ui.widget.imageview.WeImageView"
@@ -520,6 +522,7 @@ object VirtualConversationHook {
         var templateIndex = -1
 
         var totalUnread = 0
+        var mutedUnread = 0
         var latestTime = 0L
         var latestPreview: CharSequence = ""
         var latestPreviewTime = -1L
@@ -549,7 +552,13 @@ object VirtualConversationHook {
 
             val unread = (XposedHelpers.callMethod(conv, "Y0") as? Int) ?: 0
             if (unread > 0) {
-                totalUnread += unread
+                // 群助手角标只统计没有开启「消息免打扰」的群聊未读数，
+                // 开了免打扰的群未读不计入（沿用微信官方 o61.e2.U(username) 的免打扰判断）
+                if (isConversationMuted(username)) {
+                    mutedUnread += unread
+                } else {
+                    totalUnread += unread
+                }
             }
             val time = (XposedHelpers.callMethod(conv, "w0") as? Long) ?: 0L
             if (time > latestTime) latestTime = time
@@ -611,7 +620,7 @@ object VirtualConversationHook {
         if (callNo <= 3 || removedCount == 0) {
             HookTrace.log("$TAG inject: call=$callNo source=${dataSource?.javaClass?.name} raw=${rawList.size} " +
                     "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
-                    "preload=$isRecyclerPreload unread=$totalUnread")
+                    "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread")
         }
         if (callNo <= 2 && snapshot.isNotEmpty()) {
             snapshot.entries.take(3).forEach { (username, model) ->
@@ -726,6 +735,27 @@ object VirtualConversationHook {
             }
         }
         return false
+    }
+
+    @Volatile
+    private var muteHelperErrorLogged = false
+
+    /**
+     * 官方「消息免打扰」判断：o61.e2.U(username) -> T(contactStorage.get(username, true))，
+     * 和微信会话列表里显示免打扰图标的判断是同一套逻辑，避免自己解析 a4.type 位出错。
+     */
+    private fun isConversationMuted(username: String): Boolean {
+        if (username.isEmpty()) return false
+        return try {
+            val cls = XposedHelpers.findClass(CLS_E2, RuntimeInfo.classloader)
+            XposedHelpers.callStaticMethod(cls, "U", username) as? Boolean ?: false
+        } catch (t: Throwable) {
+            if (!muteHelperErrorLogged) {
+                muteHelperErrorLogged = true
+                HookTrace.log("$TAG isConversationMuted error: ${HookTrace.describeThrowable(t)}")
+            }
+            false
+        }
     }
 
     private fun isWhiteList(username: String): Boolean {
