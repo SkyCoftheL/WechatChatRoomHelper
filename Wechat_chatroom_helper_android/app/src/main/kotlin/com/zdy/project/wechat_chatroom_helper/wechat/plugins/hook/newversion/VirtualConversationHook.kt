@@ -28,7 +28,7 @@ import java.util.LinkedHashMap
  *    真正的群聊列表通过二级界面（ChatRoomView）展示；
  * 2. 会话变更通知里拦掉 @chatroom 的增量更新，改为防抖触发全量刷新（否则官方会把单个群聊又塞回主列表）：
  *    - ListView 分支：zt5.z.m(int, String)，刷新走 zt5.r.b()
- *    - RecyclerView 分支（8.0.8x 默认）：eu5.m.m(ConcurrentMvvmList, int, String)，刷新走 eu5.x.t6()
+ *    - RecyclerView 分支（8.0.8x 默认）：eu5.m.m(ConcurrentMvvmList, int, String)，刷新走 eu5.x.U2()（官方 forceResetAllData → submitRefreshAll → 重新 g()）
  * 3. 点击 com.tencent.mm.ui.conversation.z2.b(Activity, View, m4, int, u2) 时，
  *    识别到虚拟会话就打开群聊列表二级界面，不再走官方会话点击逻辑。
  *
@@ -84,9 +84,21 @@ object VirtualConversationHook {
     @Volatile
     private var pendingRefresh: Runnable? = null
 
-    /** RecyclerView 分支的适配器实例（eu5.x），刷新用它自己的 t6() */
+    /** RecyclerView 分支的适配器实例（eu5.x），刷新用它自己的 U2()（forceResetAllData） */
     @Volatile
     private var recyclerAdapter: Any? = null
+
+    /**
+     * 冷启动首帧：eu5.x 构造函数里先用 pageSize=30 预载一次作为第一帧数据，
+     * 这时适配器还没构造完，如果把虚拟会话直接插进预载结果，后续完整加载会再插一次；
+     * 所以先在这里暂存预载生成的虚拟项，等 eu5.x 构造结束、第一帧绑定前再插进它的展示列表
+     * （ConcurrentMvvmList 的展示列表字段，jadx 显示名 f174390r，运行时真实短名 r），
+     * 这样冷启动第一帧就有「群助手」，同时预载的 g() 返回结果里不带虚拟项，不会和完整加载重复。
+     */
+    private class PendingPreloadEntry(val index: Int, val item: Any)
+
+    @Volatile
+    private var pendingPreloadEntry: PendingPreloadEntry? = null
 
     /** ListView 分支的数据控制器（zt5.r），刷新走它的 b() */
     @Volatile
@@ -358,9 +370,17 @@ object VirtualConversationHook {
                                 if (type != 2 && type != 3 && type != 4 && type != 5) return
                                 if (isWhiteList(username)) return
 
+                                HookTrace.log("$TAG z.m notify: type=$type user=$username")
+
+                                // 用官方 zt5.e.h(username) 实时取这条群会话最新的官方 a0（含格式化好的最新摘要/时间），
+                                // 先把群聊快照更新掉，二级页面刷新时才能拿到最新预览，而不是等主列表重载
+                                refreshSingleChatRoom(param.thisObject, username, type)
+
                                 // 群聊的增量通知不交给官方处理，避免单个群聊又被塞回主列表
                                 param.result = null
                                 scheduleFullRefresh()
+                                // 二级页面（群助手）正开着的话也尽快刷新最新消息预览
+                                ChatRoomActivityHook.scheduleRefresh(150L)
                             } catch (t: Throwable) {
                                 HookTrace.log("$TAG onZConversationChange error: ${HookTrace.describeThrowable(t)}")
                             }
@@ -388,6 +408,7 @@ object VirtualConversationHook {
                     try {
                         recyclerAdapter = param.thisObject
                         HookTrace.log("$TAG recycler adapter captured: ${param.thisObject?.javaClass?.name}")
+                        applyPendingPreloadToAdapter(param.thisObject)
                     } catch (_: Throwable) {
                     }
                 }
@@ -404,9 +425,17 @@ object VirtualConversationHook {
                         if (type != 2 && type != 3 && type != 4 && type != 5) return
                         if (isWhiteList(username)) return
 
+                        HookTrace.log("$TAG eu5.m.m notify: type=$type user=$username")
+
+                        // 用官方 zt5.e.h(username) 实时取这条群会话最新的官方 a0（含格式化好的最新摘要/时间），
+                        // 先把群聊快照更新掉，二级页面刷新时才能拿到最新预览，而不是等主列表重载
+                        refreshSingleChatRoom(param.thisObject, username, type)
+
                         // 群聊的增量通知不交给官方处理，避免单个群聊又被塞回主列表
                         param.result = null
                         scheduleFullRefresh()
+                        // 二级页面（群助手）正开着的话也尽快刷新最新消息预览
+                        ChatRoomActivityHook.scheduleRefresh(150L)
                     } catch (t: Throwable) {
                         HookTrace.log("$TAG onRecyclerConversationChange error: ${HookTrace.describeThrowable(t)}")
                     }
@@ -556,12 +585,24 @@ object VirtualConversationHook {
             }
             chatRoomSnapshot = ArrayList(snapshotMap.values)
         }
+        // 官方会话列表刷新后，群聊的最新消息预览/未读数快照也随之更新；
+        // 二级页面（群助手）如果正开着，稍后按新快照刷新一次列表
+        if (snapshot.isNotEmpty()) {
+            ChatRoomActivityHook.scheduleRefresh(350L)
+        }
 
         val callNo = ++injectCallCount
-        if (isFirstPage && template != null && !isRecyclerPreload) {
+        if (isFirstPage && template != null) {
             val virtualItem = createVirtualItem(dataSource, template, totalUnread, latestTime, latestPreview)
-            if (virtualItem != null && templateIndex in 0..kept.size) {
-                kept.add(templateIndex, virtualItem)
+            if (virtualItem != null) {
+                if (isRecyclerPreload) {
+                    // 冷启动预载：先暂存，等 eu5.x 构造结束再塞进首帧展示列表，
+                    // 不修改预载的 g() 返回结果，避免后续完整加载时出现两条「群助手」
+                    pendingPreloadEntry = PendingPreloadEntry(templateIndex.coerceIn(0, kept.size), virtualItem)
+                    HookTrace.log("$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread")
+                } else if (templateIndex in 0..kept.size) {
+                    kept.add(templateIndex, virtualItem)
+                }
             }
         }
 
@@ -577,6 +618,114 @@ object VirtualConversationHook {
                 HookTrace.log("$TAG snapshot item: $username | ${model.nickname} | ${model.content.take(80)} | ${model.conversationTime}")
             }
         }
+    }
+
+    /**
+     * 某个群聊会话发生变更（收到新消息等）时，不等 LauncherUI 主列表整表重载，
+     * 先用官方数据源的 h(username) 实时构建这条群聊最新的官方 a0（官方已经把摘要处理成昵称/小程序名等文案），
+     * 更新到快照里，二级页面随即刷新就能显示最新消息预览。
+     * 删除类事件（type=5 等）h() 可能返回 null，保留旧快照不影响（群聊还在 DB 里才会被二级页列出）。
+     */
+    private fun refreshSingleChatRoom(dataSource: Any?, username: String, type: Int) {
+        try {
+            if (dataSource == null) return
+            val fresh = try {
+                XposedHelpers.callMethod(dataSource, "h", username)
+            } catch (t: Throwable) {
+                HookTrace.log("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
+                return
+            }
+            if (fresh == null) {
+                HookTrace.log("$TAG refreshSingleChatRoom: h($username) null type=$type")
+                return
+            }
+            val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
+            val model = buildChatInfoModel(fresh, conv)
+            synchronized(snapshotLock) {
+                snapshotMap[username] = model
+                chatRoomSnapshot = ArrayList(snapshotMap.values)
+            }
+            com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
+            HookTrace.log("$TAG refreshSingleChatRoom ok type=$type user=$username " +
+                    "content=${model.content.take(60)} time=${model.conversationTime}")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * eu5.x 构造结束后，把冷启动预载阶段暂存的虚拟「群助手」插进它的展示列表
+     * （cy3.d0.I -> ConcurrentMvvmList.f174390r，适配器 getItemCount/getItem 读的就是这个列表），
+     * 这样第一帧就能看到入口，不用等 MvvmList 的第二次完整加载。
+     */
+    private fun applyPendingPreloadToAdapter(adapter: Any) {
+        val pending = pendingPreloadEntry ?: return
+        pendingPreloadEntry = null
+        try {
+            val mvvmList = XposedHelpers.getObjectField(adapter, "I")
+            val currentList = findMvvmDisplayList(mvvmList)
+            if (currentList == null) {
+                HookTrace.log("$TAG applyPendingPreload: display list not found in ${mvvmList.javaClass.name}")
+                return
+            }
+            if (containsVirtualItem(currentList)) {
+                HookTrace.log("$TAG applyPendingPreload: virtual already exists")
+                return
+            }
+            val idx = pending.index.coerceIn(0, currentList.size)
+            @Suppress("UNCHECKED_CAST")
+            (currentList as ArrayList<Any>).add(idx, pending.item)
+            HookTrace.log("$TAG applyPendingPreload ok: idx=$idx size=${currentList.size}")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG applyPendingPreload failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 找 ConcurrentMvvmList 当前展示列表（适配器 getItemCount/getItem 读的那一个）。
+     * jadx 反混淆后显示成 f174390r，dex 里的真实字段名是 r；两个名字都试一下，再兜底按字段类型扫描。
+     */
+    private fun findMvvmDisplayList(mvvmList: Any): ArrayList<*>? {
+        for (name in arrayOf("r", "f174390r")) {
+            try {
+                val value = XposedHelpers.getObjectField(mvvmList, name)
+                if (value is ArrayList<*>) return value
+            } catch (_: Throwable) {
+            }
+        }
+        return try {
+            var fallback: ArrayList<*>? = null
+            val names = ArrayList<String>()
+            for (field in mvvmList.javaClass.declaredFields) {
+                names.add("${field.name}:${field.type.simpleName}")
+                if (ArrayList::class.java.isAssignableFrom(field.type)) {
+                    field.isAccessible = true
+                    val value = field.get(mvvmList) as? ArrayList<*> ?: continue
+                    // 展示列表初始化时塞的是预载数据（至少有一条），优先选非空列表
+                    if (fallback == null || value.isNotEmpty()) fallback = value
+                }
+            }
+            if (fallback == null) {
+                HookTrace.log("$TAG findMvvmDisplayList fields=${names.joinToString()}")
+            }
+            fallback
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG findMvvmDisplayList scan error: ${HookTrace.describeThrowable(t)}")
+            null
+        }
+    }
+
+    private fun containsVirtualItem(list: List<*>): Boolean {
+        for (element in list) {
+            val item = element ?: continue
+            try {
+                val conv = XposedHelpers.getObjectField(item, FIELD_A0_CONV) ?: continue
+                val username = XposedHelpers.callMethod(conv, "e1") as? String
+                if (username == VIRTUAL_USERNAME) return true
+            } catch (_: Throwable) {
+            }
+        }
+        return false
     }
 
     private fun isWhiteList(username: String): Boolean {
@@ -784,7 +933,7 @@ object VirtualConversationHook {
      * 群聊有新增/更新/删除时，防抖触发全量刷新列表，
      * 刷新后会再次走到 g()，从而更新虚拟会话上的未读数摘要。
      */
-    private fun scheduleFullRefresh() {
+    fun scheduleFullRefresh() {
         mainHandler.post {
             pendingRefresh?.let { mainHandler.removeCallbacks(it) }
             val runnable = Runnable {
@@ -799,14 +948,18 @@ object VirtualConversationHook {
                         HookTrace.log("$TAG listController.b error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
-                // RecyclerView 分支：eu5.x.t6() -> ConcurrentMvvmList 重新拉取数据源
+                // RecyclerView 分支：
+                // eu5.x.U2() = forceResetAllData -> ConcurrentMvvmList.submitRefreshAll -> 重新走数据源 g()，
+                // 我们才能在 g() 的 hook 里重新统计未读数/最新摘要并生成新的虚拟会话。
+                // （之前误调了 t6()，它只是 frozenNotify，不会重新查询会话列表，主界面因此不刷新）
                 val adapter = recyclerAdapter
                 if (adapter != null) {
                     try {
-                        XposedHelpers.callMethod(adapter, "t6")
+                        XposedHelpers.callMethod(adapter, "U2")
                         done = true
+                        HookTrace.log("$TAG scheduleFullRefresh -> adapter.U2(forceResetAllData)")
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG recyclerAdapter.t6 error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.log("$TAG recyclerAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
                 if (!done) {

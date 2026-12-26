@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ListView
@@ -59,9 +61,31 @@ object ChatRoomActivityHook {
     @Volatile
     private var activeAdapter: ChatRoomRecyclerViewAdapter? = null
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    private val refreshRunnable = Runnable {
+        try {
+            refreshIfActive()
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG refreshRunnable error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
     fun executeHook() {
         hookFragment()
         hookActivityFallback()
+    }
+
+    /**
+     * 防抖刷新二级页面：新消息到达时调用，避免短时间多条消息反复查库/刷新
+     */
+    fun scheduleRefresh(delayMs: Long = 400L) {
+        try {
+            mainHandler.removeCallbacks(refreshRunnable)
+            mainHandler.postDelayed(refreshRunnable, delayMs)
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG scheduleRefresh error: ${HookTrace.describeThrowable(t)}")
+        }
     }
 
     /**
@@ -88,9 +112,12 @@ object ChatRoomActivityHook {
         rv.post {
             try {
                 if (!rv.isAttachedToWindow) return@post
-                val data = MessageFactory.getSpecChatRoom(false)
+                if (activeRecyclerView !== rv || activeAdapter !== adapter) return@post
+                // 强制取最新数据：新消息到达时主列表快照刚更新，不能命中旧缓存
+                val data = MessageFactory.getSpecChatRoom(true)
                 adapter.data = data
                 adapter.notifyDataSetChanged()
+                HookTrace.log("$TAG refreshIfActive ok size=${data.size}")
             } catch (t: Throwable) {
                 HookTrace.log("$TAG refreshIfActive error: ${HookTrace.describeThrowable(t)}")
             }
@@ -130,7 +157,12 @@ object ChatRoomActivityHook {
                             activeFragment = null
                             activeRecyclerView = null
                             activeAdapter = null
+                            mainHandler.removeCallbacks(refreshRunnable)
                             HookTrace.log("$TAG active page cleared")
+                            // 二级页面在后台期间可能收到了新消息（LauncherUI 不在前台，主列表刷新被冻结/延迟），
+                            // 退出二级页面回到主界面时主动走一次官方整表刷新，确保主列表的未读数/最新预览是最新的
+                            VirtualConversationHook.scheduleFullRefresh()
+                            HookTrace.log("$TAG active page cleared -> request main list refresh")
                         }
                     } catch (_: Throwable) {
                     }
@@ -145,14 +177,18 @@ object ChatRoomActivityHook {
 
     /**
      * 兜底：万一 Fragment 的 initView 没走到（或类名被改），在 Activity onResume 后再尝试一次注入。
+     * 注意 onResume 声明在父类 BaseConversationUI 上，不能直接 hook ConvBoxServiceConversationUI#onResume，
+     * 否则 findAndHookMethod 会抛 NoSuchMethodError。
      */
     private fun hookActivityFallback() {
         try {
-            val activityClass = XposedHelpers.findClass(ACTIVITY_CLASS, RuntimeInfo.classloader)
-            XposedHelpers.findAndHookMethod(activityClass, "onResume", object : XC_MethodHook() {
+            val baseClass = XposedHelpers.findClass(
+                    "com.tencent.mm.ui.conversation.BaseConversationUI", RuntimeInfo.classloader)
+            XposedHelpers.findAndHookMethod(baseClass, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     try {
                         val activity = param.thisObject as? Activity ?: return
+                        if (activity.javaClass.name != ACTIVITY_CLASS) return
                         val rv = activeRecyclerView
                         if (rv != null && rv.context === activity) return
                         val fragment = findConvBoxFragment(activity) ?: return
