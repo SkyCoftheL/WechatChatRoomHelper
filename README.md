@@ -1,5 +1,5 @@
 # （微信群消息助手）WechatChatroomHelper
-
+<!-- 
 [![Codacy Badge](https://api.codacy.com/project/badge/Grade/3d5206b20875422f969a0068b36746bf)](https://app.codacy.com/app/zhudongya123/WechatChatRoomHelper?utm_source=github.com&utm_medium=referral&utm_content=zhudongya123/WechatChatRoomHelper&utm_campaign=Badge_Grade_Dashboard)
 [![](https://img.shields.io/github/tag/zhudongya123/WechatChatroomHelper.svg?style=flat-square)](https://github.com/zhudongya123/WechatChatroomHelper/tags)
 [![](https://img.shields.io/github/release/zhudongya123/WechatChatroomHelper.svg?style=flat-square)](https://github.com/zhudongya123/WechatChatroomHelper/releases)
@@ -8,7 +8,7 @@
 
 [![](https://img.shields.io/github/issues/zhudongya123/WechatChatroomHelper.svg?style=flat-square)](https://github.com/zhudongya123/WechatChatroomHelper/issues)
 
- [![](https://img.shields.io/gitter/room/WechatChatroomHelper/nw.js.svg?style=flat-square)](https://gitter.im/WechatChatroomHelper)
+ [![](https://img.shields.io/gitter/room/WechatChatroomHelper/nw.js.svg?style=flat-square)](https://gitter.im/WechatChatroomHelper) -->
 
 因为一些历史原因，clone 本仓库的时候可以添加 git depth 参数来加快速度。
 
