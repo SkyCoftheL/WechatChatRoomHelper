@@ -1,0 +1,45 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+    ext.kotlin_version = '1.9.21'
+    repositories {
+        jcenter()
+        google()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.2.1'
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+
+        // NOTE: Do not place your application dependencies here; they belong
+        // in the individual module build.gradle files
+    }
+}
+apply plugin: 'kotlin'
+
+allprojects {
+    repositories {
+        jcenter()
+        google()
+        maven { url 'https://dl.bintray.com/omico/OmicoLibrary' }
+        maven { url "https://jitpack.io" }
+        maven { url 'https://api.xposed.info/' }
+    }
+}
+
+ext {
+    buildToolVersion = '34.0.0'
+    sdkVersion = 34
+    minSdkVersion = 23
+    constraintLayoutVersion = '2.0.4'
+    koin_android_version = '3.5.3'
+}
+repositories {
+    mavenCentral()
+}
+
+compileKotlin {
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+

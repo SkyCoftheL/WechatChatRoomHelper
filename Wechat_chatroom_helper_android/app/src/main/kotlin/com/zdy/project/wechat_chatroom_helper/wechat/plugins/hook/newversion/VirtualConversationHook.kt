@@ -1,0 +1,848 @@
+package com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.newversion
+
+import android.app.Activity
+import android.os.Handler
+import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.view.View
+import com.zdy.project.wechat_chatroom_helper.io.AppSaveInfo
+import com.zdy.project.wechat_chatroom_helper.io.model.ChatInfoModel
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.HookTrace
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.RuntimeInfo
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import java.util.ArrayList
+import java.util.LinkedHashMap
+
+/**
+ * 新版微信（8.0.5x/8.0.8x，会话列表改成 zt5 数据源 + MvvmList）的「群消息归拢」实现。
+ *
+ * 思路上和微信官方的「服务号 / 消息盒子」一致：
+ * 官方的服务号归拢不是自己画一个 item 塞进 Adapter，而是往会话列表里放「虚拟会话」，
+ * 会话列表、点击、未读、刷新全走官方原有那一套链路。
+ *
+ * 这里做的事：
+ * 1. 数据源 zt5.e.g(n0) 返回 ArrayList<zt5.a0> 之后，把 @chatroom 的项全部摘掉，
+ *    只在第一页里插入一条虚拟会话（固定 username、名字「群助手」、摘要汇总未读数），
+ *    真正的群聊列表通过二级界面（ChatRoomView）展示；
+ * 2. 会话变更通知里拦掉 @chatroom 的增量更新，改为防抖触发全量刷新（否则官方会把单个群聊又塞回主列表）：
+ *    - ListView 分支：zt5.z.m(int, String)，刷新走 zt5.r.b()
+ *    - RecyclerView 分支（8.0.8x 默认）：eu5.m.m(ConcurrentMvvmList, int, String)，刷新走 eu5.x.t6()
+ * 3. 点击 com.tencent.mm.ui.conversation.z2.b(Activity, View, m4, int, u2) 时，
+ *    识别到虚拟会话就打开群聊列表二级界面，不再走官方会话点击逻辑。
+ *
+ * 全程不往 rconversation 表里写任何东西，虚拟会话只存在于列表数据里。
+ *
+ * 注意：targe 里反编译出来的代码是 jadx 反混淆后的显示名（比如 f548734b），
+ * 运行时 dex 里的真实字段名是注释里 "renamed from: xxx" 的短名（比如 b）。
+ * 反射拿字段必须用短名，用 f548734b 这种名字会直接抛 NoSuchFieldException。
+ */
+object VirtualConversationHook {
+
+    private const val TAG = "VirtualConversationHook"
+
+    /** 虚拟会话的 username，只用于在内存里标识，不会写进数据库 */
+    const val VIRTUAL_USERNAME = "chatroom_helper_message_box"
+
+    private const val VIRTUAL_NICKNAME = "群助手"
+
+    private const val CLS_A0 = "zt5.a0"
+    private const val CLS_E = "zt5.e"
+    private const val CLS_N0 = "zt5.n0"
+    private const val CLS_Z = "zt5.z"
+    private const val CLS_EU5_M = "eu5.m"
+    private const val CLS_EU5_X = "eu5.x"
+    private const val CLS_M4 = "com.tencent.mm.storage.m4"
+    private const val CLS_A4 = "com.tencent.mm.storage.a4"
+    private const val CLS_CLICK = "com.tencent.mm.ui.conversation.z2"
+    private const val CLS_CLICK_CALLBACK = "com.tencent.mm.ui.conversation.u2"
+    private const val CLS_UNREAD_TYPE = "com.tencent.mm.ui.conversation.c4"
+    private const val CLS_OB = "com.tencent.mm.ui.conversation.ob"
+    private const val CLS_NO_MEASURED_TEXT_VIEW = "com.tencent.mm.ui.base.NoMeasuredTextView"
+    private const val CLS_WE_IMAGE_VIEW = "com.tencent.mm.ui.widget.imageview.WeImageView"
+
+    /** zt5.o0 里承载列表结果的字段（jadx 显示名 f548734b，真实名 b） */
+    private const val FIELD_O0_LIST = "b"
+
+    /** zt5.a0 的字段（真实短名） */
+    private const val FIELD_A0_CONV = "d"
+    private const val FIELD_A0_NAME_SEQ = "e"
+    private const val FIELD_A0_NAME_STR = "f"
+    private const val FIELD_A0_TIME = "g"
+    private const val FIELD_A0_CONTENT = "h"
+    private const val FIELD_A0_UNREAD_TYPE = "A"
+
+    /** zt5.n0 的字段：c = flag 游标 */
+    private const val FIELD_N0_FLAG_CURSOR = "c"
+
+    /** zt5.z 里持有数据控制器 zt5.r 的字段 */
+    private const val FIELD_Z_CONTROLLER = "q"
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    @Volatile
+    private var pendingRefresh: Runnable? = null
+
+    /** RecyclerView 分支的适配器实例（eu5.x），刷新用它自己的 t6() */
+    @Volatile
+    private var recyclerAdapter: Any? = null
+
+    /** ListView 分支的数据控制器（zt5.r），刷新走它的 b() */
+    @Volatile
+    private var listController: Any? = null
+
+    /**
+     * 最近一次从主列表里摘出来的群聊快照（ChatInfoModel 形式），
+     * 给二级界面（ChatRoomView）展示用。
+     * 官方 a0 里的名字/摘要/时间已经是微信处理好的显示文案（群成员昵称、小程序名等），
+     * 所以这里按 username 累计保存所有在会话列表里出现过的群聊，刷新时覆盖更新。
+     */
+    @Volatile
+    private var chatRoomSnapshot: ArrayList<ChatInfoModel> = ArrayList()
+
+    private val snapshotLock = Any()
+
+    private val snapshotMap: LinkedHashMap<String, ChatInfoModel> = LinkedHashMap()
+
+    @Volatile
+    private var injectCallCount = 0
+
+    @Volatile
+    private var invalidDrawableCount = 0
+
+    /**
+     * 「第一页」请求的游标值。
+     * 直接在运行时新建一个 zt5.n0，读它构造出来的默认 c 字段（= wcdb 的 DictDefaultMatchValue），
+     * 不依赖任何写死的常量值。
+     */
+    private val firstPageCursor: Long by lazy {
+        try {
+            val n0Class = XposedHelpers.findClass(CLS_N0, RuntimeInfo.classloader)
+            val fresh = XposedHelpers.newInstance(n0Class)
+            XposedHelpers.getLongField(fresh, FIELD_N0_FLAG_CURSOR)
+        } catch (t: Throwable) {
+            try {
+                val databaseClass = XposedHelpers.findClass("com.tencent.wcdb.core.Database", RuntimeInfo.classloader)
+                XposedHelpers.getStaticLongField(databaseClass, "DictDefaultMatchValue")
+            } catch (t2: Throwable) {
+                Long.MAX_VALUE
+            }
+        }
+    }
+
+    fun getChatRoomListSnapshot(): ArrayList<ChatInfoModel> =
+            synchronized(snapshotLock) { ArrayList(chatRoomSnapshot) }
+
+    fun executeHook() {
+        hookConversationDataSource()
+        hookConversationChangeNotify()
+        hookRecyclerBranch()
+        hookConversationClick()
+        hookAdapterDiagnostics()
+        hookConversationItemDrawableGuard()
+        hookVirtualEntryAvatar()
+    }
+
+    /**
+     * 主界面虚拟会话（群助手）的头像：
+     * 官方绑定 zt5.j0.a(int, zt5.s, zt5.a0, m4) 会拿 conv 的 username 去加载头像，
+     * 我们虚拟会话的 username 在微信里不存在，会显示成默认灰色头像。
+     * 这里在官方绑定完成后，把虚拟会话那一行的头像替换成模块自带的蓝色群助手图标。
+     * （zt5.s 里头像 ImageView 的字段短名是 a）
+     */
+    private fun hookVirtualEntryAvatar() {
+        try {
+            val j0Class = XposedHelpers.findClass("zt5.j0", RuntimeInfo.classloader)
+            val sClass = XposedHelpers.findClass("zt5.s", RuntimeInfo.classloader)
+            val a0Class = XposedHelpers.findClass(CLS_A0, RuntimeInfo.classloader)
+            val m4Class = XposedHelpers.findClass(CLS_M4, RuntimeInfo.classloader)
+            XposedHelpers.findAndHookMethod(j0Class, "a",
+                    Int::class.javaPrimitiveType, sClass, a0Class, m4Class,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                val item = param.args.getOrNull(2) ?: return
+                                val conv = XposedHelpers.getObjectField(item, FIELD_A0_CONV) ?: return
+                                val username = XposedHelpers.callMethod(conv, "e1") as? String ?: return
+                                if (username != VIRTUAL_USERNAME) return
+                                val holder = param.args.getOrNull(1) ?: return
+                                val avatar = XposedHelpers.getObjectField(holder, "a") as? android.widget.ImageView ?: return
+                                avatar.setImageDrawable(com.zdy.project.wechat_chatroom_helper.wechat.manager.DrawableMaker
+                                        .handleAvatarDrawable(avatar.context))
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookVirtualEntryAvatar success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookVirtualEntryAvatar failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 5. 会话行绑定保护：
+     * zt5.j0.a 绑定每个会话行时会调 ob.a(NoMeasuredTextView, WeImageView, resId) 设置名字左侧图标，
+     * 其中 resId != -1 就会被当作 drawable 资源 id 直接 getDrawable。
+     * 虚拟会话的 a0 里部分展示状态字段若还是默认值 0，传进来就是 0 →
+     * Resources$NotFoundException: Resource ID #0x0 → 主界面第一帧绑定就闪退。
+     * 这里在 ob.a 执行前校验资源 id，无效（0/非法）时改成 -1（含义：不显示图标）。
+     */
+    private fun hookConversationItemDrawableGuard() {
+        try {
+            val obClass = XposedHelpers.findClass(CLS_OB, RuntimeInfo.classloader)
+            val nmtvClass = XposedHelpers.findClass(CLS_NO_MEASURED_TEXT_VIEW, RuntimeInfo.classloader)
+            val weivClass = XposedHelpers.findClass(CLS_WE_IMAGE_VIEW, RuntimeInfo.classloader)
+            XposedHelpers.findAndHookMethod(obClass, "a", nmtvClass, weivClass,
+                    Int::class.javaPrimitiveType, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val resId = param.args.getOrNull(2) as? Int ?: return
+                                if (resId == -1) return
+                                val view = param.args.getOrNull(0) as? View ?: return
+                                val valid = try {
+                                    view.resources.getDrawable(resId)
+                                    true
+                                } catch (t: Throwable) {
+                                    false
+                                }
+                                if (!valid) {
+                                    val count = ++invalidDrawableCount
+                                    if (count <= 5) {
+                                        val text = try {
+                                            (view as? android.widget.TextView)?.text?.toString()
+                                        } catch (_: Throwable) {
+                                            null
+                                        }
+                                        HookTrace.log("$TAG ob.a invalid resId=$resId -> -1 text=$text")
+                                    }
+                                    param.args[2] = -1
+                                }
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG ob.a guard error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookConversationItemDrawableGuard success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConversationItemDrawableGuard failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 4. 只读诊断：记录 RecyclerView 适配器（eu5.x）的 diff 下发 / forceResetAllData / 重复 username 检测，
+     * 用来定位「空白 + 闪退」到底是哪一步触发的。不修改任何行为。
+     */
+    private fun hookAdapterDiagnostics() {
+        try {
+            val eu5xClass = XposedHelpers.findClass(CLS_EU5_X, RuntimeInfo.classloader)
+            val a0Class = XposedHelpers.findClass(CLS_A0, RuntimeInfo.classloader)
+            val s1Class = XposedHelpers.findClass("cy3.s1", RuntimeInfo.classloader)
+
+            // forceResetAllData
+            XposedBridge.hookAllMethods(eu5xClass, "U2", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    HookTrace.log("$TAG adapter U2 forceResetAllData called")
+                }
+            })
+
+            // o(cy3.s1): MvvmList 把一轮 diff 结果下发给 adapter
+            var enterCount = 0
+            XposedHelpers.findAndHookMethod(eu5xClass, "o", s1Class, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    try {
+                        val n = ++enterCount
+                        if (n > 15) return
+                        val s1 = param.args.getOrNull(0) ?: return
+                        val latest = XposedHelpers.getObjectField(s1, "a") as? List<*> ?: emptyList<Any>()
+                        val diff = XposedHelpers.getObjectField(s1, "c") as? List<*> ?: emptyList<Any>()
+                        HookTrace.log("$TAG adapter o(s1) enter#$n latest=${latest.size} diffActions=${diff.size}")
+                    } catch (t: Throwable) {
+                        HookTrace.log("$TAG adapter o(s1) before inspect error: ${HookTrace.describeThrowable(t)}")
+                    }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        val n = enterCount
+                        if (n > 15) return
+                        val s1 = param.args.getOrNull(0) ?: return
+                        val latest = XposedHelpers.getObjectField(s1, "a") as? List<*> ?: emptyList<Any>()
+                        var virtualCount = 0
+                        for (item in latest) {
+                            if (item == null) continue
+                            val conv = try {
+                                XposedHelpers.getObjectField(item, FIELD_A0_CONV)
+                            } catch (_: Throwable) {
+                                null
+                            } ?: continue
+                            val username = XposedHelpers.callMethod(conv, "e1") as? String
+                            if (username == VIRTUAL_USERNAME) virtualCount++
+                        }
+                        HookTrace.log("$TAG adapter o(s1) exit#$n latest=${latest.size} virtualCount=$virtualCount")
+                    } catch (t: Throwable) {
+                        HookTrace.log("$TAG adapter o(s1) after inspect error: ${HookTrace.describeThrowable(t)}")
+                    }
+                }
+            })
+
+            // T0: 重复 username 检测（命中会打 Get Item duplicated 并可能 forceResetAllData）
+            XposedHelpers.findAndHookMethod(eu5xClass, "T0", Int::class.javaPrimitiveType, a0Class,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val index = param.args[0] as Int
+                                val item = param.args[1] ?: return
+                                val conv = XposedHelpers.getObjectField(item, FIELD_A0_CONV) ?: return
+                                val username = XposedHelpers.callMethod(conv, "e1") as? String ?: return
+                                val map = XposedHelpers.getObjectField(param.thisObject, "S") as? Map<*, *> ?: return
+                                val prev = map[username] as? Int
+                                if (prev != null && prev != index) {
+                                    HookTrace.log("$TAG adapter T0 duplicate username=$username prev=$prev new=$index")
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    })
+
+            HookTrace.log("$TAG hookAdapterDiagnostics success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookAdapterDiagnostics failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 1. 会话列表数据源：zt5.e.g(zt5.n0) -> zt5.o0
+     * zt5.z（ListView 分支）和 eu5.m（RecyclerView 分支）都继承 zt5.e 且不重写 g()，
+     * 所以 hook 在 zt5.e 上两条分支都能拦到。
+     */
+    private fun hookConversationDataSource() {
+        try {
+            val n0Class = XposedHelpers.findClass(CLS_N0, RuntimeInfo.classloader)
+            XposedHelpers.findAndHookMethod(CLS_E, RuntimeInfo.classloader, "g", n0Class,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                injectVirtualConversation(param)
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG injectVirtualConversation error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookConversationDataSource success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConversationDataSource failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 2-a. ListView 分支的会话变更通知：zt5.z.m(int type, String username)
+     * type: 2 新增会话 / 3、4 会话更新 / 5 删除会话 / 8 置顶状态变化
+     */
+    private fun hookConversationChangeNotify() {
+        try {
+            XposedHelpers.findAndHookMethod(CLS_Z, RuntimeInfo.classloader, "m",
+                    Int::class.javaPrimitiveType, String::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val type = param.args[0] as? Int ?: return
+                                val username = param.args[1] as? String ?: return
+                                // 顺手记下数据控制器，后面刷新用
+                                try {
+                                    val controller = XposedHelpers.getObjectField(param.thisObject, FIELD_Z_CONTROLLER)
+                                    if (controller != null) listController = controller
+                                } catch (_: Throwable) {
+                                }
+                                if (!username.endsWith("@chatroom")) return
+                                if (type != 2 && type != 3 && type != 4 && type != 5) return
+                                if (isWhiteList(username)) return
+
+                                // 群聊的增量通知不交给官方处理，避免单个群聊又被塞回主列表
+                                param.result = null
+                                scheduleFullRefresh()
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG onZConversationChange error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookConversationChangeNotify success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConversationChangeNotify failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 2-b. RecyclerView 分支（8.0.8x 默认走的 eu5.x 适配器）：
+     * eu5.v 收到会话存储变更后调 eu5.m.m(ConcurrentMvvmList, int, String)，
+     * 这里同样把群聊的增量更新拦掉，改成整表重载。
+     * 同时 hook eu5.x 的构造函数，把适配器实例记下来。
+     */
+    private fun hookRecyclerBranch() {
+        try {
+            val eu5mClass = XposedHelpers.findClass(CLS_EU5_M, RuntimeInfo.classloader)
+            val eu5xClass = XposedHelpers.findClass(CLS_EU5_X, RuntimeInfo.classloader)
+
+            XposedBridge.hookAllConstructors(eu5xClass, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        recyclerAdapter = param.thisObject
+                        HookTrace.log("$TAG recycler adapter captured: ${param.thisObject?.javaClass?.name}")
+                    } catch (_: Throwable) {
+                    }
+                }
+            })
+
+            XposedBridge.hookAllMethods(eu5mClass, "m", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    try {
+                        val args = param.args ?: return
+                        if (args.size != 3) return
+                        val type = args[1] as? Int ?: return
+                        val username = args[2] as? String ?: return
+                        if (!username.endsWith("@chatroom")) return
+                        if (type != 2 && type != 3 && type != 4 && type != 5) return
+                        if (isWhiteList(username)) return
+
+                        // 群聊的增量通知不交给官方处理，避免单个群聊又被塞回主列表
+                        param.result = null
+                        scheduleFullRefresh()
+                    } catch (t: Throwable) {
+                        HookTrace.log("$TAG onRecyclerConversationChange error: ${HookTrace.describeThrowable(t)}")
+                    }
+                }
+            })
+            HookTrace.log("$TAG hookRecyclerBranch success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookRecyclerBranch failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 3. 会话点击：com.tencent.mm.ui.conversation.z2.b(Activity, View, m4, int, u2)
+     */
+    private fun hookConversationClick() {
+        try {
+            val m4Class = XposedHelpers.findClass(CLS_M4, RuntimeInfo.classloader)
+            val u2Class = XposedHelpers.findClass(CLS_CLICK_CALLBACK, RuntimeInfo.classloader)
+            val clickClass = XposedHelpers.findClass(CLS_CLICK, RuntimeInfo.classloader)
+            XposedHelpers.findAndHookMethod(clickClass, "b",
+                    Activity::class.java, View::class.java, m4Class, Int::class.javaPrimitiveType, u2Class,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val conv = param.args.getOrNull(2) ?: return
+                                val username = XposedHelpers.callMethod(conv, "e1") as? String ?: return
+                                if (username != VIRTUAL_USERNAME) return
+
+                                HookTrace.log("$TAG click: virtual conversation clicked, open ConvBox Activity")
+                                // 已经消费掉这次点击，官方点击逻辑不再执行
+                                param.result = true
+                                val activity = param.args.getOrNull(0) as? Activity
+                                if (activity != null) {
+                                    ChatRoomActivityHook.launch(activity)
+                                } else {
+                                    HookTrace.log("$TAG click: activity is null")
+                                }
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG onConversationClick error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookConversationClick success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConversationClick failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 数据源返回结果后：摘掉群聊 + 首屏插入虚拟会话 + 记录群聊快照
+     */
+    private fun injectVirtualConversation(param: XC_MethodHook.MethodHookParam) {
+        val request = param.args.getOrNull(0) ?: return
+        val result = param.result ?: return
+        val rawList = XposedHelpers.getObjectField(result, FIELD_O0_LIST) as? ArrayList<*> ?: run {
+            HookTrace.log("$TAG inject: o0.$FIELD_O0_LIST is not ArrayList, result=${result.javaClass.name}")
+            return
+        }
+        if (rawList.isEmpty()) return
+
+        // 顺手记下 ListView 分支的数据控制器
+        val dataSource = param.thisObject
+        if (dataSource != null && dataSource.javaClass.name == CLS_Z) {
+            try {
+                val controller = XposedHelpers.getObjectField(dataSource, FIELD_Z_CONTROLLER)
+                if (controller != null) listController = controller
+            } catch (_: Throwable) {
+            }
+        }
+
+        val isFirstPage = XposedHelpers.getLongField(request, FIELD_N0_FLAG_CURSOR) == firstPageCursor
+
+        // eu5.x 构造函数里会先自己 g() 一次(pageSize=30)拿 initList，
+        // 紧接着 MvvmList 还会以 pageSize=100 重新加载首页；
+        // 如果两次都插虚拟会话，会出现两条同名虚拟会话，这里只在 MvvmList 自己的加载(adapter 已创建)里插。
+        val isRecyclerPreload = dataSource?.javaClass?.name == CLS_EU5_M && recyclerAdapter == null
+
+        val kept = ArrayList<Any>(rawList.size + 1)
+        val snapshot = LinkedHashMap<String, ChatInfoModel>()
+
+        var template: Any? = null
+        var templateIndex = -1
+
+        var totalUnread = 0
+        var latestTime = 0L
+        var latestPreview: CharSequence = ""
+        var latestPreviewTime = -1L
+        var removedCount = 0
+
+        for (item in rawList) {
+            if (item == null) continue
+
+            val conv = XposedHelpers.getObjectField(item, FIELD_A0_CONV)
+            if (conv == null) {
+                kept.add(item)
+                continue
+            }
+
+            val username = XposedHelpers.callMethod(conv, "e1") as? String ?: ""
+            if (!username.endsWith("@chatroom")) {
+                // 普通会话原样保留
+                kept.add(item)
+                continue
+            }
+
+            // 白名单里的群聊保持官方原样显示在列表里
+            if (isWhiteList(username)) {
+                kept.add(item)
+                continue
+            }
+
+            val unread = (XposedHelpers.callMethod(conv, "Y0") as? Int) ?: 0
+            if (unread > 0) {
+                totalUnread += unread
+            }
+            val time = (XposedHelpers.callMethod(conv, "w0") as? Long) ?: 0L
+            if (time > latestTime) latestTime = time
+
+            // 主页虚拟会话的摘要：仿服务号，只预览最新一条群消息「群名: 摘要」
+            try {
+                val preview = buildMessagePreview(item)
+                if (preview.isNotEmpty() && (latestPreview.isEmpty() || time > latestPreviewTime)) {
+                    latestPreview = preview
+                    latestPreviewTime = time
+                }
+            } catch (t: Throwable) {
+                HookTrace.log("$TAG build preview error: ${HookTrace.describeThrowable(t)}")
+            }
+
+            try {
+                snapshot[username] = buildChatInfoModel(item, conv)
+            } catch (t: Throwable) {
+                HookTrace.log("$TAG snapshot item error: ${HookTrace.describeThrowable(t)}")
+            }
+
+            if (template == null) {
+                template = item
+                templateIndex = kept.size
+            }
+            removedCount++
+            // 群聊不进主列表
+        }
+
+        synchronized(snapshotLock) {
+            for ((key, value) in snapshot) {
+                snapshotMap[key] = value
+            }
+            chatRoomSnapshot = ArrayList(snapshotMap.values)
+        }
+
+        val callNo = ++injectCallCount
+        if (isFirstPage && template != null && !isRecyclerPreload) {
+            val virtualItem = createVirtualItem(dataSource, template, totalUnread, latestTime, latestPreview)
+            if (virtualItem != null && templateIndex in 0..kept.size) {
+                kept.add(templateIndex, virtualItem)
+            }
+        }
+
+        XposedHelpers.setObjectField(result, FIELD_O0_LIST, kept)
+
+        if (callNo <= 3 || removedCount == 0) {
+            HookTrace.log("$TAG inject: call=$callNo source=${dataSource?.javaClass?.name} raw=${rawList.size} " +
+                    "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
+                    "preload=$isRecyclerPreload unread=$totalUnread")
+        }
+        if (callNo <= 2 && snapshot.isNotEmpty()) {
+            snapshot.entries.take(3).forEach { (username, model) ->
+                HookTrace.log("$TAG snapshot item: $username | ${model.nickname} | ${model.content.take(80)} | ${model.conversationTime}")
+            }
+        }
+    }
+
+    private fun isWhiteList(username: String): Boolean {
+        return try {
+            AppSaveInfo.getWhiteList(AppSaveInfo.WHITE_LIST_CHAT_ROOM).contains(username)
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * 新建一条 zt5.a0 虚拟会话（每次刷新都是新对象，
+     * 不能复用旧对象，否则 MvvmList 的差异比较会认为没变化而不刷新界面）
+     */
+    private fun createVirtualItem(
+            dataSource: Any?,
+            template: Any,
+            totalUnread: Int,
+            latestTime: Long,
+            latestPreview: CharSequence
+    ): Any? {
+        val a0Class = XposedHelpers.findClass(CLS_A0, RuntimeInfo.classloader)
+        val m4Class = XposedHelpers.findClass(CLS_M4, RuntimeInfo.classloader)
+
+        val templateConv = XposedHelpers.getObjectField(template, FIELD_A0_CONV)
+
+        val conv = XposedHelpers.newInstance(m4Class)
+        XposedHelpers.callMethod(conv, "d2", VIRTUAL_USERNAME)   // setUsername
+
+        if (totalUnread > 0) {
+            runCatching { XposedHelpers.callMethod(conv, "Y1", totalUnread) } // setUnReadCount
+        }
+        if (latestTime > 0) {
+            runCatching { XposedHelpers.callMethod(conv, "l1", latestTime) } // setConversationTime
+        }
+        // 沿用模板群聊的 flag，虚拟会话会排在这个群聊原来的位置
+        val flag = XposedHelpers.callMethod(templateConv, "F0") as? Long ?: 0L
+        runCatching { XposedHelpers.callMethod(conv, "s1", flag) } // setFlag
+
+        // 先让官方的 zt5.e.d(m4, a4) 来构建 a0：
+        // a0 里除名字/时间/摘要/未读类型外，还有一批展示状态字段（左侧图标资源 id、各种 boolean 标记等），
+        // 官方 d() 会按真实会话的规则把它们全部填好；之前直接 new a0() 这些字段全是默认值 0，
+        // 绑定第一帧就因 drawable 资源 id=0 抛 Resources$NotFoundException 闪退。
+        val builtByOfficial = tryBuildItemByOfficial(dataSource, conv)
+
+        val virtual: Any = if (builtByOfficial != null) {
+            builtByOfficial
+        } else {
+            // 官方构建失败（返回 null / 抛异常）时退回手工构建，
+            // 并把其余字段从模板群聊项上抄过来（保持和真实会话一样的合法取值）
+            val manual = XposedHelpers.newInstance(a0Class)
+            copyNonDisplayFields(template, manual)
+            manual
+        }
+
+        // 以下是虚拟会话自己的展示字段，统一覆盖成模块要的样子
+        XposedHelpers.setObjectField(virtual, FIELD_A0_CONV, conv)
+        XposedHelpers.setObjectField(virtual, FIELD_A0_NAME_SEQ, VIRTUAL_NICKNAME)
+        XposedHelpers.setObjectField(virtual, FIELD_A0_NAME_STR, VIRTUAL_NICKNAME)
+        // 摘要仿官方服务号：只显示最新一条群消息的「群名: 内容预览」
+        val summary: CharSequence = if (latestPreview.isNotEmpty()) latestPreview else "暂无群聊新消息"
+        XposedHelpers.setObjectField(virtual, FIELD_A0_CONTENT, summary)
+
+        // 时间文案复用官方数据源的格式化逻辑 e.f(m4)
+        val timeText: CharSequence = if (latestTime > 0 && dataSource != null) {
+            try {
+                XposedHelpers.callMethod(dataSource, "f", conv) as? CharSequence ?: ""
+            } catch (t: Throwable) {
+                ""
+            }
+        } else {
+            ""
+        }
+        XposedHelpers.setObjectField(virtual, FIELD_A0_TIME, timeText)
+
+        // 未读展示类型，官方在 e.e() 里用的是 c4.b(conv)
+        try {
+            val unreadType = XposedHelpers.callStaticMethod(
+                    XposedHelpers.findClass(CLS_UNREAD_TYPE, RuntimeInfo.classloader), "b", conv)
+            if (unreadType is Int) {
+                XposedHelpers.setObjectField(virtual, FIELD_A0_UNREAD_TYPE, unreadType)
+            }
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG c4.b error: ${HookTrace.describeThrowable(t)}")
+        }
+
+        if (injectCallCount < 3) {
+            dumpA0Fields("template a0:", template)
+            dumpA0Fields("virtual a0:", virtual)
+        }
+
+        return virtual
+    }
+
+    /**
+     * 调用官方的 item 构建方法 zt5.e.d(com.tencent.mm.storage.m4, com.tencent.mm.storage.a4)：
+     * 传入虚拟会话的 m4 和 null 联系人（官方 h() 也是直接传 null 的，缺联系人时有兜底分支）。
+     */
+    private fun tryBuildItemByOfficial(dataSource: Any?, conv: Any): Any? {
+        if (dataSource == null) return null
+        return try {
+            val a0Class = XposedHelpers.findClass(CLS_A0, RuntimeInfo.classloader)
+            val m4Class = XposedHelpers.findClass(CLS_M4, RuntimeInfo.classloader)
+            val a4Class = XposedHelpers.findClass(CLS_A4, RuntimeInfo.classloader)
+            val buildMethod = XposedHelpers.findMethodExact(CLS_E, RuntimeInfo.classloader, "d", m4Class, a4Class)
+            val item = buildMethod.invoke(dataSource, conv, null)
+            if (item != null && a0Class.isInstance(item)) {
+                item
+            } else {
+                HookTrace.log("$TAG tryBuildItemByOfficial got unexpected result: $item")
+                null
+            }
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG tryBuildItemByOfficial failed: ${HookTrace.describeThrowable(t)}")
+            null
+        }
+    }
+
+    /** zt5.a0 里除 d/e/f/g/h/A 之外的展示状态字段（真实短名） */
+    private val NON_DISPLAY_A0_FIELDS = arrayOf("i", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z")
+
+    private fun copyNonDisplayFields(from: Any, to: Any) {
+        for (name in NON_DISPLAY_A0_FIELDS) {
+            try {
+                XposedHelpers.setObjectField(to, name, XposedHelpers.getObjectField(from, name))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun dumpA0Fields(tag: String, item: Any) {
+        try {
+            val sb = StringBuilder("$TAG $tag ")
+            for (name in arrayOf("i", "m", "n", "o", "w", "A", "p", "q", "r", "s", "t", "u", "v", "y")) {
+                val value = try {
+                    XposedHelpers.getObjectField(item, name)
+                } catch (_: Throwable) {
+                    "?"
+                }
+                sb.append(name).append('=').append(value).append(' ')
+            }
+            val xDesc = try {
+                XposedHelpers.getObjectField(item, "x")?.javaClass?.simpleName ?: "null"
+            } catch (_: Throwable) {
+                "?"
+            }
+            sb.append("x=").append(xDesc)
+            HookTrace.log(sb.toString())
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * 用官方 a0 里已经格式化好的群名/摘要拼「最新一条消息预览」：
+     * 服务号同款文案「139考研: 27考研结束，28考研怎么开始？先看真...」
+     */
+    private fun buildMessagePreview(item: Any): CharSequence {
+        val name = (XposedHelpers.getObjectField(item, FIELD_A0_NAME_SEQ) as? CharSequence)?.toString()
+                ?: (XposedHelpers.getObjectField(item, FIELD_A0_NAME_STR) as? String)
+                ?: ""
+        val content = (XposedHelpers.getObjectField(item, FIELD_A0_CONTENT) as? CharSequence)?.toString() ?: ""
+        val cleanContent = content.replace('\n', ' ').trim()
+        val cleanName = name.replace('\n', ' ').trim()
+        return when {
+            cleanName.isNotEmpty() && cleanContent.isNotEmpty() -> "$cleanName: $cleanContent"
+            cleanContent.isNotEmpty() -> cleanContent
+            else -> ""
+        }
+    }
+
+    /**
+     * 把官方 zt5.a0 转成模块自己的 ChatInfoModel，供群聊列表二级界面使用
+     */
+    private fun buildChatInfoModel(item: Any, conv: Any): ChatInfoModel {
+        val displayName = (XposedHelpers.getObjectField(item, FIELD_A0_NAME_SEQ) as? CharSequence)
+                ?: (XposedHelpers.getObjectField(item, FIELD_A0_NAME_STR) as? String)
+                ?: ""
+        val content = (XposedHelpers.getObjectField(item, FIELD_A0_CONTENT) as? CharSequence) ?: ""
+        val timeText = (XposedHelpers.getObjectField(item, FIELD_A0_TIME) as? CharSequence) ?: ""
+
+        val unread = (XposedHelpers.callMethod(conv, "Y0") as? Int) ?: 0
+        val time = (XposedHelpers.callMethod(conv, "w0") as? Long) ?: 0L
+        val flagValue = (XposedHelpers.callMethod(conv, "F0") as? Long) ?: 0L
+
+        return ChatInfoModel().apply {
+            field_username = XposedHelpers.callMethod(conv, "e1") as? String ?: ""
+            field_nickname = displayName
+            nickname = displayName.toString().ifEmpty { "群聊" }
+            field_content = content
+            this.content = content.toString()
+            field_conversationTime = time
+            conversationTime = timeText.toString()
+            field_unReadCount = unread
+            unReadCount = unread
+            field_unReadMuteCount = 0
+            unReadMuteCount = 0
+            field_flag = flagValue
+            stickyFlag = 0
+            // 二级页面适配器里 chatRoomMuteFlag=true 表示「正常群」，显示未读数字
+            chatRoomMuteFlag = true
+        }
+    }
+
+    /**
+     * 群聊有新增/更新/删除时，防抖触发全量刷新列表，
+     * 刷新后会再次走到 g()，从而更新虚拟会话上的未读数摘要。
+     */
+    private fun scheduleFullRefresh() {
+        mainHandler.post {
+            pendingRefresh?.let { mainHandler.removeCallbacks(it) }
+            val runnable = Runnable {
+                var done = false
+                // ListView 分支：zt5.r.b()
+                val controller = listController
+                if (controller != null) {
+                    try {
+                        XposedHelpers.callMethod(controller, "b")
+                        done = true
+                    } catch (t: Throwable) {
+                        HookTrace.log("$TAG listController.b error: ${HookTrace.describeThrowable(t)}")
+                    }
+                }
+                // RecyclerView 分支：eu5.x.t6() -> ConcurrentMvvmList 重新拉取数据源
+                val adapter = recyclerAdapter
+                if (adapter != null) {
+                    try {
+                        XposedHelpers.callMethod(adapter, "t6")
+                        done = true
+                    } catch (t: Throwable) {
+                        HookTrace.log("$TAG recyclerAdapter.t6 error: ${HookTrace.describeThrowable(t)}")
+                    }
+                }
+                if (!done) {
+                    HookTrace.log("$TAG scheduleFullRefresh: no refresh target (controller=${controller != null}, adapter=${adapter != null})")
+                }
+            }
+            pendingRefresh = runnable
+            mainHandler.postDelayed(runnable, 250)
+        }
+    }
+
+    /**
+     * 打开群聊列表二级界面。
+     * 新版本官方列表不再经过旧 Adapter，旧 setActivity 链路不会触发 start()，
+     * 所以这里兜底先把 View init 一遍。
+     */
+    private fun showChatRoomList() {
+        mainHandler.post {
+            try {
+                val presenter = RuntimeInfo.chatRoomViewPresenter ?: run {
+                    HookTrace.log("$TAG showChatRoomList, chatRoomViewPresenter is null")
+                    return@post
+                }
+                val pv = presenter.presenterView
+                HookTrace.log("$TAG showChatRoomList: isStarted=${presenter.isStarted()} " +
+                        "presenterView=${pv.width}x${pv.height} vis=${pv.visibility} " +
+                        "parent=${pv.parent?.javaClass?.name} parentSize=${(pv.parent as? View)?.width}x${(pv.parent as? View)?.height}")
+                if (!presenter.isStarted()) {
+                    presenter.start()
+                }
+                HookTrace.log("$TAG showChatRoomList: start done, call show()")
+                presenter.show()
+                HookTrace.log("$TAG showChatRoomList: show() returned")
+            } catch (t: Throwable) {
+                HookTrace.log("$TAG showChatRoomList error: ${android.util.Log.getStackTraceString(t)}")
+            }
+        }
+    }
+}

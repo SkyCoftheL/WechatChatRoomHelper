@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29"
+        tools:ignore="ScopedStorage" />
+    <!-- Android 11+（含 Android 13）往公共 Documents 目录写配置文件需要「所有文件访问权限」 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- Android 11+ 包可见性：配置向导需要查询微信安装包路径和版本 -->
+    <queries>
+        <package android:name="com.tencent.mm" />
+    </queries>
+
+
+    <application
+        android:name="ui.MyApplication"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        tools:ignore="GoogleAppIndexingWarning">
+
+        <activity-alias
+            android:name="com.zdy.project.wechat_chatroom_helper.LauncherDelegate"
+            android:enabled="true"
+            android:exported="true"
+            android:targetActivity=".helper.ui.main.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity
+            android:name=".helper.ui.main.MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.zdy.project.wechat_chatroom_helper.helper.ui.uisetting.UISettingActivity"
+            android:exported="false"
+            android:label="@string/title_ui_setting_string" />
+
+        <activity
+            android:name=".helper.ui.functionsetting.FunctionSettingActivity"
+            android:exported="false"
+            android:label="@string/title_function_setting_string" />
+        <activity
+            android:name=".helper.ui.QuestionActivity"
+            android:exported="false"
+            android:label="@string/title_question_string" />
+
+        <activity
+            android:name=".helper.ui.AboutActivity"
+            android:exported="false"
+            android:label="@string/title_about_string" />
+
+        <activity
+            android:name=".helper.ui.newConfig.NewConfigActivity"
+            android:exported="false"
+            android:label="@string/title_about_string" />
+
+        <activity
+            android:name=".helper.ui.config.ConfigActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|locale"
+            android:exported="false"
+            android:theme="@style/SuwThemeMaterial.Light" />
+
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="@string/app_desc" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="30" />
+        <meta-data
+            android:name="xposed_debug"
+            android:value="true" />
+
+        <meta-data
+            android:name="BUGLY_APP_CHANNEL"
+            android:value="dev" />
+
+        <activity android:name=".test.TestActivity" />
+
+        <activity
+            android:name="com.tencent.bugly.beta.ui.BetaActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|locale"
+            android:theme="@android:style/Theme.Translucent" />
+
+
+    </application>
+
+</manifest>
