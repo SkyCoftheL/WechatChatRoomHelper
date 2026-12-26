@@ -64,6 +64,9 @@ object VirtualConversationHook {
     private const val CLS_NO_MEASURED_TEXT_VIEW = "com.tencent.mm.ui.base.NoMeasuredTextView"
     private const val CLS_WE_IMAGE_VIEW = "com.tencent.mm.ui.widget.imageview.WeImageView"
 
+    /** 微信会话 flag 里的「置顶」位：it3.b.c(conv, 4, 0L) != 0（0x4000000000000000） */
+    private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
+
     /** zt5.o0 里承载列表结果的字段（jadx 显示名 f548734b，真实名 b） */
     private const val FIELD_O0_LIST = "b"
 
@@ -118,6 +121,10 @@ object VirtualConversationHook {
     private val snapshotLock = Any()
 
     private val snapshotMap: LinkedHashMap<String, ChatInfoModel> = LinkedHashMap()
+
+    /** 主页长按群助手入口选择「不显示/删除该聊天」后，暂时不向主列表插入虚拟入口；有新群消息时自动恢复 */
+    @Volatile
+    private var virtualEntryHidden = false
 
     @Volatile
     private var injectCallCount = 0
@@ -520,6 +527,7 @@ object VirtualConversationHook {
 
         var template: Any? = null
         var templateIndex = -1
+        var pinnedTemplate: Any? = null
 
         var totalUnread = 0
         var mutedUnread = 0
@@ -552,13 +560,35 @@ object VirtualConversationHook {
 
             val unread = (XposedHelpers.callMethod(conv, "Y0") as? Int) ?: 0
             if (unread > 0) {
-                // 群助手角标只统计没有开启「消息免打扰」的群聊未读数，
-                // 开了免打扰的群未读不计入（沿用微信官方 o61.e2.U(username) 的免打扰判断）
-                if (isConversationMuted(username)) {
+                // 群助手角标只统计没有开启「消息免打扰」的群聊未读数。
+                // 直接复用微信官方的会话未读展示类型 com.tencent.mm.ui.conversation.c4.b(conv)：
+                //   = 2 普通未读数字（未开免打扰，计入角标）
+                //   = 1 红点（免打扰群，c4.b 里判断 e2.T(contact) 或群聊 contact.T == 0）
+                //   = 0 不展示（特殊会话）
+                // 这样同时覆盖「消息免打扰」的两种官方存储：联系人 type 的 512 位，以及群聊的 contact.T(ChatRoomNotify)==0。
+                val displayType = try {
+                    XposedHelpers.callStaticMethod(
+                            XposedHelpers.findClass(CLS_UNREAD_TYPE, RuntimeInfo.classloader), "b", conv) as? Int
+                } catch (_: Throwable) {
+                    null
+                }
+                val officialMuted = try {
+                    XposedHelpers.getObjectField(item, "s") as? Boolean
+                } catch (_: Throwable) {
+                    null
+                }
+                val apiMuted = isConversationMuted(username)
+                val muted = if (displayType != null) {
+                    displayType != 2
+                } else {
+                    officialMuted ?: apiMuted
+                }
+                if (muted) {
                     mutedUnread += unread
                 } else {
                     totalUnread += unread
                 }
+                HookTrace.log("$TAG unreadGroup user=$username unread=$unread muted=$muted displayType=$displayType officialS=$officialMuted apiMuted=$apiMuted")
             }
             val time = (XposedHelpers.callMethod(conv, "w0") as? Long) ?: 0L
             if (time > latestTime) latestTime = time
@@ -581,11 +611,49 @@ object VirtualConversationHook {
             }
 
             if (template == null) {
-                template = item
-                templateIndex = kept.size
+                val convFlag = try {
+                    (XposedHelpers.callMethod(conv, "F0") as? Long) ?: 0L
+                } catch (_: Throwable) {
+                    0L
+                }
+                val isPinned = (convFlag and CONVERSATION_FLAG_PINNED) != 0L
+                if (!isPinned) {
+                    // 群助手入口放在第一个「没有置顶」的群聊原位置，
+                    // 不再沿用置顶群聊的 flag，避免有群聊置顶时群助手入口也跟着被置顶
+                    template = item
+                    templateIndex = kept.size
+                } else if (pinnedTemplate == null) {
+                    pinnedTemplate = item
+                }
             }
             removedCount++
             // 群聊不进主列表
+        }
+
+        // 如果所有群聊都被置顶了（没有非置顶群聊可做模板/定位），
+        // 借用一条置顶群聊做模板（createVirtualItem 里会清掉置顶位），
+        // 入口插到所有置顶会话之后、第一条非置顶会话之前
+        if (template == null && pinnedTemplate != null) {
+            template = pinnedTemplate
+            var insertAt = kept.size
+            for (i in kept.indices) {
+                val keepItem = kept[i] ?: continue
+                val keepConv = try {
+                    XposedHelpers.getObjectField(keepItem, FIELD_A0_CONV)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                val keepFlag = try {
+                    (XposedHelpers.callMethod(keepConv, "F0") as? Long) ?: 0L
+                } catch (_: Throwable) {
+                    0L
+                }
+                if ((keepFlag and CONVERSATION_FLAG_PINNED) == 0L) {
+                    insertAt = i
+                    break
+                }
+            }
+            templateIndex = insertAt
         }
 
         synchronized(snapshotLock) {
@@ -602,15 +670,19 @@ object VirtualConversationHook {
 
         val callNo = ++injectCallCount
         if (isFirstPage && template != null) {
-            val virtualItem = createVirtualItem(dataSource, template, totalUnread, latestTime, latestPreview)
-            if (virtualItem != null) {
-                if (isRecyclerPreload) {
-                    // 冷启动预载：先暂存，等 eu5.x 构造结束再塞进首帧展示列表，
-                    // 不修改预载的 g() 返回结果，避免后续完整加载时出现两条「群助手」
-                    pendingPreloadEntry = PendingPreloadEntry(templateIndex.coerceIn(0, kept.size), virtualItem)
-                    HookTrace.log("$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread")
-                } else if (templateIndex in 0..kept.size) {
-                    kept.add(templateIndex, virtualItem)
+            if (virtualEntryHidden) {
+                HookTrace.log("$TAG virtual entry hidden, skip main list insert")
+            } else {
+                val virtualItem = createVirtualItem(dataSource, template, totalUnread, latestTime, latestPreview)
+                if (virtualItem != null) {
+                    if (isRecyclerPreload) {
+                        // 冷启动预载：先暂存，等 eu5.x 构造结束再塞进首帧展示列表，
+                        // 不修改预载的 g() 返回结果，避免后续完整加载时出现两条「群助手」
+                        pendingPreloadEntry = PendingPreloadEntry(templateIndex.coerceIn(0, kept.size), virtualItem)
+                        HookTrace.log("$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread")
+                    } else if (templateIndex in 0..kept.size) {
+                        kept.add(templateIndex, virtualItem)
+                    }
                 }
             }
         }
@@ -650,11 +722,19 @@ object VirtualConversationHook {
             }
             val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
             val model = buildChatInfoModel(fresh, conv)
+            val previous = synchronized(snapshotLock) { snapshotMap[username] }
+            val previousUnread = previous?.unReadCount ?: 0
+            val previousTime = previous?.field_conversationTime ?: 0L
             synchronized(snapshotLock) {
                 snapshotMap[username] = model
                 chatRoomSnapshot = ArrayList(snapshotMap.values)
             }
             com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
+            if (virtualEntryHidden && (model.unReadCount > previousUnread || model.field_conversationTime > previousTime)) {
+                virtualEntryHidden = false
+                HookTrace.log("$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}")
+                scheduleFullRefresh()
+            }
             HookTrace.log("$TAG refreshSingleChatRoom ok type=$type user=$username " +
                     "content=${model.content.take(60)} time=${model.conversationTime}")
         } catch (t: Throwable) {
@@ -668,6 +748,11 @@ object VirtualConversationHook {
      * 这样第一帧就能看到入口，不用等 MvvmList 的第二次完整加载。
      */
     private fun applyPendingPreloadToAdapter(adapter: Any) {
+        if (virtualEntryHidden) {
+            pendingPreloadEntry = null
+            HookTrace.log("$TAG applyPendingPreload: virtual entry hidden, skip")
+            return
+        }
         val pending = pendingPreloadEntry ?: return
         pendingPreloadEntry = null
         try {
@@ -791,8 +876,10 @@ object VirtualConversationHook {
         if (latestTime > 0) {
             runCatching { XposedHelpers.callMethod(conv, "l1", latestTime) } // setConversationTime
         }
-        // 沿用模板群聊的 flag，虚拟会话会排在这个群聊原来的位置
-        val flag = XposedHelpers.callMethod(templateConv, "F0") as? Long ?: 0L
+        // 沿用模板群聊的 flag（用于排序/展示），但清掉「置顶」位：
+        // 群助手入口不跟官方置顶状态走，有群聊置顶时入口也不会被自动置顶
+        val rawFlag = XposedHelpers.callMethod(templateConv, "F0") as? Long ?: 0L
+        val flag = rawFlag and CONVERSATION_FLAG_PINNED.inv()
         runCatching { XposedHelpers.callMethod(conv, "s1", flag) } // setFlag
 
         // 先让官方的 zt5.e.d(m4, a4) 来构建 a0：
@@ -953,7 +1040,8 @@ object VirtualConversationHook {
             field_unReadMuteCount = 0
             unReadMuteCount = 0
             field_flag = flagValue
-            stickyFlag = 0
+            // 官方置顶标记：flag 的 0x4000000000000000 位
+            stickyFlag = if ((flagValue and 0x4000000000000000L) != 0L) 1L else 0L
             // 二级页面适配器里 chatRoomMuteFlag=true 表示「正常群」，显示未读数字
             chatRoomMuteFlag = true
         }
@@ -963,6 +1051,21 @@ object VirtualConversationHook {
      * 群聊有新增/更新/删除时，防抖触发全量刷新列表，
      * 刷新后会再次走到 g()，从而更新虚拟会话上的未读数摘要。
      */
+    /**
+     * 主页长按群助手入口 → 不显示该聊天 / 删除该聊天：
+     * 群助手是内存虚拟会话，没有数据库记录可以删，所以这里先把主页入口隐藏，
+     * 等有群聊收到新消息（未读数或会话时间增加）时自动重新出现。
+     */
+    fun hideVirtualEntry(reason: String) {
+        try {
+            virtualEntryHidden = true
+            HookTrace.log("$TAG hideVirtualEntry: $reason -> main list refresh")
+            scheduleFullRefresh()
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hideVirtualEntry error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
     fun scheduleFullRefresh() {
         mainHandler.post {
             pendingRefresh?.let { mainHandler.removeCallbacks(it) }

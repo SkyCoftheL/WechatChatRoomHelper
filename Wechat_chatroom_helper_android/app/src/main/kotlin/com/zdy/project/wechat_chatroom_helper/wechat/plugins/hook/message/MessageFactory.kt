@@ -239,14 +239,9 @@ object MessageFactory {
             field_lvbuff = cursor.getBlob(indexes.getValue("lvbuff"))
             field_usernameFlag = cursor.getInt(indexes.getValue("usernameFlag"))
 
-            stickyFlag = try {
-                val obj = ConversationReflectFunction.newBean()
-                ConversationReflectFunction.setupItemClassField(obj, "field_flag", field_flag)
-                getStickFlagInfo(obj)
-            } catch (e: Throwable) {
-                e.printStackTrace()
-                0L
-            }
+            // 微信 8.0.81 官方置顶标记：it3.b.c(conv, 4, 0L) != 0，
+            // 即 flag 的 0x4000000000000000 位（见 targe 的 storage.n4.M 与 it3.b.b case 4）
+            stickyFlag = if ((field_flag and 0x4000000000000000L) != 0L) 1L else 0L
 
             if (MainAdapter.isOriginAdapterIsInitialized()) {
                 content = try {

@@ -6,6 +6,9 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.ContextMenu
+import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ListView
@@ -19,6 +22,9 @@ import com.zdy.project.wechat_chatroom_helper.wechat.plugins.RuntimeInfo
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 
 /**
  * 群助手二级页面（独立 Activity 方案）。
@@ -49,6 +55,12 @@ object ChatRoomActivityHook {
 
     private const val VIRTUAL_TITLE = "群助手"
 
+    /** 官方 ConvBox 长按菜单只有 已读/未读、不显示、删除，没有「置顶聊天」；模块补的菜单项 id（避开官方 1~4） */
+    private const val MENU_ITEM_PIN = 5
+
+    /** 微信会话 flag 里的「置顶」位：it3.b.c(conv, 4, 0L) != 0 */
+    private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
+
     /** 官方 ConvBox 启动时默认带的会话 username（不传 Contact_User 时官方自己也用这个默认值） */
     private const val DEFAULT_CONTACT_USER = "conversationboxservice"
 
@@ -74,6 +86,9 @@ object ChatRoomActivityHook {
     fun executeHook() {
         hookFragment()
         hookActivityFallback()
+        hookConvBoxMenuItem()
+        hookConvBoxMenuSupplement()
+        hookMainConversationLongPressMenu()
     }
 
     /**
@@ -278,7 +293,19 @@ object ChatRoomActivityHook {
         // 也不会和我们的列表抢触摸事件
         parent.removeView(listView)
 
-        val rv = RecyclerView(activity)
+        // 和官方列表一样记录手指按下的屏幕坐标，官方长按菜单 yz5.t0 用它来定位弹窗
+        val rv = object : RecyclerView(activity) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    try {
+                        XposedHelpers.setIntField(fragment, "x_down", ev.rawX.toInt())
+                        XposedHelpers.setIntField(fragment, "y_down", ev.rawY.toInt())
+                    } catch (_: Throwable) {
+                    }
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+        }
         rv.layoutManager = LinearLayoutManager(activity)
         try {
             rv.setBackgroundColor(Color.parseColor("#" + AppSaveInfo.helperColorInfo(activity)))
@@ -292,8 +319,7 @@ object ChatRoomActivityHook {
             }
 
             override fun onItemLongClick(view: View, relativePosition: Int, chatInfoModel: com.zdy.project.wechat_chatroom_helper.io.model.ChatInfoModel): Boolean {
-                // 新版微信的长按监听依赖旧 Adapter 对象，拿不到，直接不响应
-                return false
+                return showOfficialConversationMenu(activity, fragment, view, relativePosition, chatInfoModel.field_username.toString())
             }
         })
         try {
@@ -353,6 +379,364 @@ object ChatRoomActivityHook {
             }
         }
         return null
+    }
+
+    /**
+     * 复用官方 ConvBox 会话条目的长按菜单，并补上官方 ConvBox 菜单里没有的「置顶聊天」。
+     *
+     * 官方链路（见 targe/conversation/s0.java、p0.java、r0.java）：
+     *   s0.onItemLongClick -> 设置 fragment.talker / fragment.conversation
+     *                      -> new yz5.t0(context).g(view, pos, id, p0, r0, x_down, y_down)
+     * 官方 p0 的菜单项：id1/2 标为未读/已读，id3 不显示该聊天，id4 删除该聊天（没有置顶）。
+     * 我们额外通过 p0.onCreateContextMenu 的 after hook 插入 id=5「置顶聊天/取消置顶」，
+     * 点击后走官方会话存储 n4.V(username) / n4.X(m4)（setPlacedTop / unSetPlacedTop），
+     * 其余菜单项仍由官方 r0 处理。
+     */
+    private fun showOfficialConversationMenu(activity: Activity, fragment: Any, anchor: View, position: Int, username: String): Boolean {
+        return try {
+            val cl = RuntimeInfo.classloader
+            // o61.i9.b().s() -> 官方会话存储 n4；n4.q(username) -> m4 会话对象
+            val storage = XposedHelpers.callMethod(
+                    XposedHelpers.callStaticMethod(XposedHelpers.findClass("o61.i9", cl), "b"), "s")
+            val conversation = XposedHelpers.callMethod(storage, "q", username)
+            if (conversation == null) {
+                HookTrace.log("$TAG longPress: conversation not found username=$username")
+                return false
+            }
+            XposedHelpers.setObjectField(fragment, "talker", username)
+            XposedHelpers.setObjectField(fragment, "conversation", conversation)
+
+            // x_down/y_down 兜底：没有收到触摸坐标时用条目中心
+            try {
+                var x = XposedHelpers.getIntField(fragment, "x_down")
+                var y = XposedHelpers.getIntField(fragment, "y_down")
+                if (x <= 0 || y <= 0) {
+                    val loc = IntArray(2)
+                    anchor.getLocationOnScreen(loc)
+                    x = loc[0] + anchor.width / 2
+                    y = loc[1] + anchor.height / 2
+                    XposedHelpers.setIntField(fragment, "x_down", x)
+                    XposedHelpers.setIntField(fragment, "y_down", y)
+                }
+            } catch (_: Throwable) {
+            }
+
+            val s0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.s0", cl)
+            val s0 = XposedHelpers.newInstance(s0Class, fragment)
+            val p0 = XposedHelpers.newInstance(
+                    XposedHelpers.findClass("com.tencent.mm.ui.conversation.p0", cl), s0, position)
+            val r0 = XposedHelpers.newInstance(
+                    XposedHelpers.findClass("com.tencent.mm.ui.conversation.r0", cl), s0)
+            // 官方 r0 只处理 id 1~4；用代理包一层，把补上的 id=5「置顶聊天」拦截到官方置顶存储方法，
+            // 其余菜单项原样交给官方 r0.onMMMenuItemSelected
+            val y4Class = XposedHelpers.findClass("wo5.y4", cl)
+            val menuSelectedListener = Proxy.newProxyInstance(
+                    y4Class.classLoader ?: cl, arrayOf<Class<*>>(y4Class),
+                    object : InvocationHandler {
+                        override fun invoke(proxy: Any?, method: Method, args: Array<out Any?>?): Any? {
+                            if (method.name == "onMMMenuItemSelected") {
+                                val item = args?.getOrNull(0) as? MenuItem
+                                if (item?.itemId == MENU_ITEM_PIN) {
+                                    toggleConversationPin(username)
+                                    return null
+                                }
+                                return try {
+                                    val invokeArgs: Array<Any?> = if (args == null) emptyArray() else Array(args.size) { args[it] }
+                                    method.invoke(r0, *invokeArgs)
+                                } catch (t: Throwable) {
+                                    HookTrace.log("$TAG delegate official menu item error: ${HookTrace.describeThrowable(t)}")
+                                    null
+                                }
+                            }
+                            return when (method.name) {
+                                "equals" -> proxy === args?.getOrNull(0)
+                                "hashCode" -> System.identityHashCode(proxy)
+                                "toString" -> "ConvBoxMenuItemSelectedProxy"
+                                else -> null
+                            }
+                        }
+                    })
+            val popup = XposedHelpers.newInstance(XposedHelpers.findClass("yz5.t0", cl), activity)
+            val xDown = try { XposedHelpers.getIntField(fragment, "x_down") } catch (_: Throwable) { 0 }
+            val yDown = try { XposedHelpers.getIntField(fragment, "y_down") } catch (_: Throwable) { 0 }
+            XposedHelpers.callMethod(popup, "g", anchor, position, 0L, p0, menuSelectedListener, xDown, yDown)
+            HookTrace.log("$TAG longPress official menu shown username=$username pos=$position x=$xDown y=$yDown")
+            true
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG showOfficialConversationMenu error: ${HookTrace.describeThrowable(t)}")
+            false
+        }
+    }
+
+    /**
+     * 官方长按菜单点击后（置顶/取消置顶、删除/不显示、标已读/未读）刷新二级页面与主界面。
+     * 菜单动作本身由官方 r0.onMMMenuItemSelected 完成，这里只在动作结束后补一次刷新。
+     */
+    private fun hookConvBoxMenuItem() {
+        try {
+            val r0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.r0", RuntimeInfo.classloader)
+            XposedHelpers.findAndHookMethod(r0Class, "onMMMenuItemSelected",
+                    MenuItem::class.java, Int::class.javaPrimitiveType, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        val menu = param.args.getOrNull(0) as? MenuItem
+                        HookTrace.log("$TAG official menu item selected id=${menu?.itemId} title=${menu?.title}")
+                    } catch (_: Throwable) {
+                    }
+                    scheduleRefresh(200L)
+                    VirtualConversationHook.scheduleFullRefresh()
+                }
+            })
+            HookTrace.log("$TAG hookConvBoxMenuItem success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConvBoxMenuItem failed: ${HookTrace.describeThrowable(t)}")
+        }
+        // 官方菜单里「不显示该聊天」会先弹确认框，真正执行在确认后的 q0.run() 里，
+        // 这里补一次刷新，保证操作后置灰/列表立刻更新
+        try {
+            val q0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.q0", RuntimeInfo.classloader)
+            XposedHelpers.findAndHookMethod(q0Class, "run", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    HookTrace.log("$TAG official menu confirm run() -> refresh")
+                    scheduleRefresh(120L)
+                    VirtualConversationHook.scheduleFullRefresh()
+                }
+            })
+            HookTrace.log("$TAG hookConvBoxConfirm success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConvBoxConfirm failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 官方 ConvBox 的 p0 菜单只有：标为已读/未读、不显示该聊天、删除该聊天，缺少「置顶聊天」。
+     * 这里在官方 p0.onCreateContextMenu 执行完后，往它构造好的 ContextMenu 里插入
+     * 「置顶聊天/取消置顶」项（id=5，排在已读/未读之后），菜单其他项保持官方原样。
+     */
+    private fun hookConvBoxMenuSupplement() {
+        try {
+            val cl = RuntimeInfo.classloader
+            val p0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.p0", cl)
+            XposedHelpers.findAndHookMethod(p0Class, "onCreateContextMenu",
+                    ContextMenu::class.java, View::class.java, ContextMenu.ContextMenuInfo::class.java,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                supplementPinMenuItem(param)
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG supplementPinMenuItem error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookConvBoxMenuSupplement success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConvBoxMenuSupplement failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun supplementPinMenuItem(param: XC_MethodHook.MethodHookParam) {
+        val menu = param.args.getOrNull(0) as? ContextMenu ?: return
+        val fragment = activeFragment ?: return
+        val username = try {
+            XposedHelpers.getObjectField(fragment, "talker") as? String ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        if (username.isEmpty()) return
+        val pinned = isConversationPinned(username)
+        val pinTitle = if (pinned) "取消置顶" else "置顶聊天"
+
+        // 取出官方已添加的菜单项，按原顺序放回，在 已读/未读 后面插入置顶项
+        val existing = ArrayList<Triple<Int, Int, CharSequence>>()
+        val size = menu.size()
+        for (i in 0 until size) {
+            val mi = menu.getItem(i) ?: continue
+            val title = try {
+                mi.title ?: ""
+            } catch (_: Throwable) {
+                ""
+            }
+            HookTrace.log("$TAG p0 menu item id=${mi.itemId} group=${mi.groupId} title=$title")
+            if (mi.itemId == MENU_ITEM_PIN) continue
+            existing.add(Triple(mi.groupId, mi.itemId, title))
+        }
+        val pinGroupId = existing.firstOrNull { it.second == 3 || it.second == 4 }?.first ?: 0
+        menu.clear()
+        var pinAdded = false
+        for (entry in existing) {
+            menu.add(entry.first, entry.second, 0, entry.third)
+            if (!pinAdded && (entry.second == 1 || entry.second == 2)) {
+                menu.add(pinGroupId, MENU_ITEM_PIN, 0, pinTitle)
+                pinAdded = true
+            }
+        }
+        if (!pinAdded) {
+            menu.add(pinGroupId, MENU_ITEM_PIN, 0, pinTitle)
+        }
+        HookTrace.log("$TAG menu supplemented username=$username pinned=$pinned items=${menu.size()}")
+    }
+
+    private fun isConversationPinned(username: String): Boolean {
+        return try {
+            val cl = RuntimeInfo.classloader
+            val storage = XposedHelpers.callMethod(
+                    XposedHelpers.callStaticMethod(XposedHelpers.findClass("o61.i9", cl), "b"), "s")
+            val conv = XposedHelpers.callMethod(storage, "q", username) ?: return false
+            val flag = (XposedHelpers.callMethod(conv, "F0") as? Long) ?: 0L
+            (flag and CONVERSATION_FLAG_PINNED) != 0L
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * 置顶/取消置顶：直接调用微信官方会话存储 n4 的置顶方法
+     *   n4.V(username) = setPlacedTop
+     *   n4.X(m4)       = unSetPlacedTop
+     * 它们内部会更新 rconversation.flag 的置顶位并发会话变更通知，主列表/二级页随之刷新。
+     */
+    private fun toggleConversationPin(username: String) {
+        try {
+            val cl = RuntimeInfo.classloader
+            val storage = XposedHelpers.callMethod(
+                    XposedHelpers.callStaticMethod(XposedHelpers.findClass("o61.i9", cl), "b"), "s")
+            val conv = XposedHelpers.callMethod(storage, "q", username)
+            if (conv == null) {
+                HookTrace.log("$TAG toggleConversationPin: conversation not found username=$username")
+                return
+            }
+            val flag = (XposedHelpers.callMethod(conv, "F0") as? Long) ?: 0L
+            val wasPinned = (flag and CONVERSATION_FLAG_PINNED) != 0L
+            if (wasPinned) {
+                XposedHelpers.callMethod(storage, "X", conv)
+            } else {
+                XposedHelpers.callMethod(storage, "V", username)
+            }
+            HookTrace.log("$TAG toggleConversationPin username=$username wasPinned=$wasPinned now=${!wasPinned}")
+            scheduleRefresh(120L)
+            VirtualConversationHook.scheduleFullRefresh()
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG toggleConversationPin error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 主页会话列表的长按菜单是官方 ConversationLongClickListener（com.tencent.mm.ui.conversation.x3）。
+     * 长按虚拟「群助手」入口时，官方会弹出完整会话菜单（标为已读/未读、置顶聊天、不显示该聊天、删除该聊天）；
+     * 群助手是聚合入口，不需要前两项，这里在官方菜单构造完后只保留「不显示该聊天」和「删除该聊天」。
+     * 点击后的动作由 v3.onMMMenuItemSelected 处理，对虚拟会话改成隐藏入口（有新群消息时再恢复）。
+     */
+    private fun hookMainConversationLongPressMenu() {
+        try {
+            val cl = RuntimeInfo.classloader
+            val x3Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.x3", cl)
+            XposedHelpers.findAndHookMethod(x3Class, "onCreateContextMenu",
+                    ContextMenu::class.java, View::class.java, ContextMenu.ContextMenuInfo::class.java,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                val talker = getMainLongPressTalker(param.thisObject)
+                                if (talker != VirtualConversationHook.VIRTUAL_USERNAME) return
+                                val menu = param.args.getOrNull(0) as? ContextMenu ?: return
+                                val size = menu.size()
+                                val desc = ArrayList<String>()
+                                for (i in 0 until size) {
+                                    val mi = menu.getItem(i) ?: continue
+                                    desc.add("${mi.itemId}:${mi.title}")
+                                }
+                                HookTrace.log("$TAG main menu before filter: $desc")
+                                // 去掉第一、第二个菜单项（标为已读/未读、置顶聊天），保留后面的不显示/删除
+                                val removeIds = ArrayList<Int>()
+                                val removeCount = minOf(2, size)
+                                for (i in 0 until removeCount) {
+                                    val mi = menu.getItem(i) ?: continue
+                                    removeIds.add(mi.itemId)
+                                }
+                                for (id in removeIds) {
+                                    menu.removeItem(id)
+                                }
+                                val after = ArrayList<String>()
+                                for (i in 0 until menu.size()) {
+                                    val mi = menu.getItem(i) ?: continue
+                                    after.add("${mi.itemId}:${mi.title}")
+                                }
+                                HookTrace.log("$TAG main menu after filter: $after")
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG filter main virtual menu error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+
+            // 虚拟会话点「不显示该聊天 / 删除该聊天」时，不让官方去操作不存在的数据库会话，
+            // 改为把主页群助手入口隐藏（有新群消息时自动恢复）
+            val v3Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.v3", cl)
+            XposedHelpers.findAndHookMethod(v3Class, "onMMMenuItemSelected",
+                    MenuItem::class.java, Int::class.javaPrimitiveType, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val x3 = getMainLongPressOwner(param.thisObject, x3Class) ?: return
+                                val talker = getMainLongPressTalker(x3)
+                                if (talker != VirtualConversationHook.VIRTUAL_USERNAME) return
+                                val item = param.args.getOrNull(0) as? MenuItem
+                                val title = try { item?.title?.toString() ?: "" } catch (_: Throwable) { "" }
+                                HookTrace.log("$TAG main virtual menu selected id=${item?.itemId} title=$title -> hide entry")
+                                param.result = null
+                                VirtualConversationHook.hideVirtualEntry("main menu: $title")
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG main virtual menu selected error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookMainConversationLongPressMenu success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookMainConversationLongPressMenu failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun getMainLongPressTalker(x3: Any?): String? {
+        if (x3 == null) return null
+        for (name in arrayOf("g", "f236698g")) {
+            try {
+                val value = XposedHelpers.getObjectField(x3, name) as? String
+                if (value == VirtualConversationHook.VIRTUAL_USERNAME) return value
+            } catch (_: Throwable) {
+            }
+        }
+        return try {
+            for (field in x3.javaClass.declaredFields) {
+                if (field.type == String::class.java) {
+                    field.isAccessible = true
+                    val value = field.get(x3) as? String
+                    if (value == VirtualConversationHook.VIRTUAL_USERNAME) return value
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun getMainLongPressOwner(v3: Any?, x3Class: Class<*>): Any? {
+        if (v3 == null) return null
+        for (name in arrayOf("d", "f236645d")) {
+            try {
+                val value = XposedHelpers.getObjectField(v3, name)
+                if (x3Class.isInstance(value)) return value
+            } catch (_: Throwable) {
+            }
+        }
+        return try {
+            for (field in v3.javaClass.declaredFields) {
+                if (x3Class.isAssignableFrom(field.type)) {
+                    field.isAccessible = true
+                    val value = field.get(v3)
+                    if (value != null) return value
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**

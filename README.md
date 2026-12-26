@@ -48,3 +48,8 @@
 ## 目前存在的问题
 
 - （可能）存在一些导致微信闪退的问题。
+- 反馈带上日志
+- `storage/emulated/0/Documents/WechatChatroomHelper/hook.log`
+或者
+- `/storage/emulated/0/Android/data/com.tencent.mm/files/wcrh_hook.log`
+- 建议有两个日志文件的带上两个

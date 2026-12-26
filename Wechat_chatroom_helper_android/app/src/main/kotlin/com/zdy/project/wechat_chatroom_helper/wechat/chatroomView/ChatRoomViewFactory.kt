@@ -178,9 +178,21 @@ object ChatRoomViewFactory {
     }
 
     fun getItemViewBackgroundSticky(context: Context): Drawable? {
+        // 置顶会话平时是浅灰底；按住/长按时变成更深一点的灰色（仿微信置顶会话的按压态）
+        val normalColor = ColorUtils.getColorInt(AppSaveInfo.highLightColorInfo(context))
+        val pressedColor = darkenColor(normalColor, 0.88f)
         val drawable = StateListDrawable()
-        drawable.addState(intArrayOf(), ColorDrawable(ColorUtils.getColorInt(AppSaveInfo.highLightColorInfo(context))))
+        drawable.addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(pressedColor))
+        drawable.addState(intArrayOf(), ColorDrawable(normalColor))
         return drawable
+    }
+
+    private fun darkenColor(color: Int, factor: Float): Int {
+        val alpha = Color.alpha(color)
+        val red = (Color.red(color) * factor).toInt().coerceIn(0, 255)
+        val green = (Color.green(color) * factor).toInt().coerceIn(0, 255)
+        val blue = (Color.blue(color) * factor).toInt().coerceIn(0, 255)
+        return Color.argb(alpha, red, green, blue)
     }
 
 }
