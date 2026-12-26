@@ -44,7 +44,6 @@ object AppSaveInfo {
 
     const val WHITE_LIST_CHAT_ROOM = "white_list_chat_room"
 
-    private const val API_RECORD_TIME = "api_record_time"//上次请求的时间
     private const val HELPER_STICKY_INFO = "helper_sticky_info"//助手置顶位置
 
     /**
@@ -72,14 +71,6 @@ object AppSaveInfo {
     fun setHelperStickyInfo(value: Int) {
         WechatJsonUtils.putJsonValue(HELPER_STICKY_INFO, value)
         WechatJsonUtils.putFileString()
-    }
-
-    fun apiRecordTimeInfo(): Int {
-        return WechatJsonUtils.getJsonValue(API_RECORD_TIME, (System.currentTimeMillis() / 1000).toInt())
-    }
-
-    fun setApiRecordTime(time: Int) {
-        WechatJsonUtils.putJsonValue(API_RECORD_TIME, time)
     }
 
     fun launcherEntryInfo(): Boolean {

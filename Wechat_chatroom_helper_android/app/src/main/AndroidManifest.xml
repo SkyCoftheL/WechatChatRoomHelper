@@ -99,17 +99,7 @@
             android:name="xposed_debug"
             android:value="true" />
 
-        <meta-data
-            android:name="BUGLY_APP_CHANNEL"
-            android:value="dev" />
-
         <activity android:name=".test.TestActivity" />
-
-        <activity
-            android:name="com.tencent.bugly.beta.ui.BetaActivity"
-            android:configChanges="keyboardHidden|orientation|screenSize|locale"
-            android:theme="@android:style/Theme.Translucent" />
-
 
     </application>
 

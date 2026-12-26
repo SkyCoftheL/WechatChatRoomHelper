@@ -14,21 +14,12 @@
 
 ## 简介
 
-本软件在微信（WeChat）中实现了类似于 QQ 中群消息助手的功能，可以将所有**群聊**和**服务号**从主界面收入至单独的二级界面进行统一管理，使得主界面更加清爽高效，同时也使得群消息管理起来更加方便快捷。
+本软件在微信（WeChat）中实现了类似于 QQ 中群消息助手的功能，可以将所有**群聊**从主界面收入至单独的二级界面进行统一管理，使得主界面更加清爽高效，同时也使得群消息管理起来更加方便快捷。
 
 
-下载地址：
-- [项目地址](http://159.75.116.26:8080/wechat/wechat_download.jsp)
-- [酷安](https://www.coolapk.com/apk/com.zdy.project.wechat_chatroom_helper)
-- [手机乐园 (历史版本)](https://soft.shouji.com.cn/down/168556.html)
-- [GitHub Realase](https://github.com/zhudongya123/WechatChatRoomHelper/releases)
-
-
-项目主页及更多信息：
-- [项目地址](http://159.75.116.26:8080/wechat/wechat_download.jsp)
-- [反馈地址(拉到最底下)](http://159.75.116.26:8080/wechat/wechat_download.jsp)
-
-## 博客
+## 原项目地址
+- [GitHub Realase](https://github.com/zhudongya123/WechatChatRoomHelper)
+## 原作者博客
 开发历程和Xposed部分教程正在逐步编写中，访问：[WechatChatRoomHelper_Tutorial](https://github.com/zhudongya123/WechatChatRoomHelper_Tutorial)
 
 
@@ -58,7 +49,7 @@
 
 ## 支持的微信版本
 
-自 1.3.17 后使用了动态技术适配了最近几个月甚至几年的的微信版本，理论上来说大于 微信6.6.7 (1320) 的版本都可生效。
+目前只对了8.0.81_3240进行适配，不会向下兼容，不会对低于3240版本进行适配。
 
 具体情况请在程序中获取配置时查看。
 

@@ -6,11 +6,9 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.provider.Settings
 import android.util.TypedValue
 import android.view.*
 import android.widget.*
@@ -33,7 +31,6 @@ import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.adapter.MainAd
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.main.MainLauncherUI
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory
 import de.robv.android.xposed.XposedHelpers
-import network.ApiManager
 
 
 /**
@@ -60,8 +57,6 @@ class ChatRoomView(private val mContext: Context, mContainer: ViewGroup) : ChatR
 
     private val notifyHandler = NotifyHandler(mContext.mainLooper)
     private var refreshFlag = 0L
-
-    private var uuid = "0"
 
     override val isShowing: Boolean get() = !swipeBackLayout.isOpen
 
@@ -106,13 +101,6 @@ class ChatRoomView(private val mContext: Context, mContainer: ViewGroup) : ChatR
         initSwipeBack()
 
         mContainer.addView(swipeBackLayout, params)
-
-        try {
-            uuid = Settings.Secure.getString(mainView.context.contentResolver, Settings.Secure.ANDROID_ID)
-            ApiManager.sendRequestForUserStatistics("init", uuid, Build.MODEL)
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        }
 
     }
 
