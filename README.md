@@ -18,7 +18,7 @@
 
 
 ## 原项目地址
-- [GitHub Realase](https://github.com/zhudongya123/WechatChatRoomHelper)
+- [GitHub](https://github.com/zhudongya123/WechatChatRoomHelper)
 ## 原作者博客
 开发历程和Xposed部分教程正在逐步编写中，访问：[WechatChatRoomHelper_Tutorial](https://github.com/zhudongya123/WechatChatRoomHelper_Tutorial)
 
@@ -26,14 +26,6 @@
 ## 功能
 
 - 群聊可以收入至二级界面进行管理。
-- 公众号（服务号）可以收入至二级界面进行管理。
-
-
-- 群聊和公众号可以设置白名单，使其不在二级界面出现。
-- 二级界面的 UI 组件颜色可以自定义。
-- 两个入口提供一键清除未读数和置顶功能。
-- 可以使订阅号返回老版本微信的会话列表页而不是新版的时间线页。
-
 
 ## 效果演示
 
