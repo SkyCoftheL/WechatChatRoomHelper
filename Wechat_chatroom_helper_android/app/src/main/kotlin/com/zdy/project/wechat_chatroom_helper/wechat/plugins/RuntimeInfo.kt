@@ -10,6 +10,10 @@ object RuntimeInfo {
 
     lateinit var classloader: ClassLoader
 
+    /** 当前微信变体：CN=国内版，PLAY=Google Play 版，UNKNOWN=尚未识别 */
+    @Volatile
+    var variant: WechatVariant = WechatVariant.UNKNOWN
+
     @SuppressLint("StaticFieldLeak")
     var chatRoomViewPresenter: ChatRoomViewPresenter? = null
 }

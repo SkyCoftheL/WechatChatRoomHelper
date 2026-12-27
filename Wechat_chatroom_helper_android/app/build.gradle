@@ -23,8 +23,8 @@ android {
         applicationId "com.zdy.project.wechat_chatroom_helper"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.sdkVersion
-        versionCode 70
-        versionName "2.0.0"
+        versionCode 71
+        versionName "2.1.0"
     }
 
     buildTypes {

@@ -3,6 +3,11 @@ package com.zdy.project.wechat_chatroom_helper.helper.ui.newConfig.viewmodel
 import android.app.Application
 import com.zdy.project.wechat_chatroom_helper.Constants
 import com.zdy.project.wechat_chatroom_helper.R
+import com.zdy.project.wechat_chatroom_helper.io.AppSaveInfo
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.PlayClassConfig
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.WechatCidReader
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.WechatVariant
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.WechatVariantDetector
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.classparser.WXClassParser
 import dalvik.system.DexClassLoader
 import net.dongliu.apk.parser.ApkFile
@@ -27,6 +32,20 @@ class WechatClassParserTask(private val application: Application) {
             val apkFile = ApkFile(File(srcPath))
             val dexClasses = apkFile.dexClasses
             val classLoader = DexClassLoader(srcPath, optimizedDirectory, null, application.classLoader)
+
+            // 先按微信 APK 的真实渠道号 cid 识别版本（0=国内版，1=Play 版），
+            // 再决定写入哪套类名配置；不再让 Play 版继续按国内版规则扫描出错误/空的类名。
+            val cid = WechatCidReader.readCid(srcPath, classLoader)
+            val variant = when (WechatVariantDetector.variantFromCid(cid)) {
+                WechatVariant.UNKNOWN -> WechatVariantDetector.detectByClassLoader(classLoader)
+                else -> WechatVariantDetector.variantFromCid(cid)
+            }
+            AppSaveInfo.setCidInfo(cid)
+            AppSaveInfo.setPlayVersionInfo(variant == WechatVariant.PLAY)
+            messageCallback(ConfigMessage(
+                Type.Normal,
+                "识别微信版本：cid=$cid，variant=$variant"
+            ))
 
             val message = String.format(
                 Locale.getDefault(),
@@ -62,23 +81,34 @@ class WechatClassParserTask(private val application: Application) {
                     }
                 }
 
-            wechatClasses.conversationWithCacheAdapter = parseClassOrEmpty {
-                WXClassParser.Adapter.getConversationWithCacheAdapter(classes)
-            }
-            wechatClasses.conversationLongClickListener = parseClassOrEmpty {
-                WXClassParser.Adapter.getConversationLongClickListener(classes)
-            }
-            wechatClasses.conversationClickListener = parseClassOrEmpty {
-                WXClassParser.Adapter.getConversationClickListener(classes)
-            }
-            wechatClasses.conversationMenuItemSelectedListener = parseClassOrEmpty {
-                WXClassParser.Adapter.getConversationMenuItemSelectedListener(classes)
-            }
-            wechatClasses.conversationStickyHeaderHandler = parseClassOrEmpty {
-                WXClassParser.Adapter.getConversationStickyHeaderHandler(classes)
-            }
-            wechatClasses.conversationAvatar = parseClassOrEmpty {
-                WXClassParser.Adapter.getConversationAvatar(classes)
+            if (variant == WechatVariant.PLAY) {
+                val playConfig = PlayClassConfig.build(classLoader)
+                wechatClasses.conversationWithCacheAdapter = playConfig["conversationWithCacheAdapter"]
+                wechatClasses.conversationLongClickListener = playConfig["conversationLongClickListener"]
+                wechatClasses.conversationClickListener = playConfig["conversationClickListener"]
+                wechatClasses.conversationMenuItemSelectedListener = playConfig["conversationMenuItemSelectedListener"]
+                wechatClasses.conversationStickyHeaderHandler = playConfig["conversationStickyHeaderHandler"]
+                wechatClasses.conversationAvatar = playConfig["conversationAvatar"]
+                messageCallback(ConfigMessage(Type.Normal, "Play 版配置：$playConfig"))
+            } else {
+                wechatClasses.conversationWithCacheAdapter = parseClassOrEmpty {
+                    WXClassParser.Adapter.getConversationWithCacheAdapter(classes)
+                }
+                wechatClasses.conversationLongClickListener = parseClassOrEmpty {
+                    WXClassParser.Adapter.getConversationLongClickListener(classes)
+                }
+                wechatClasses.conversationClickListener = parseClassOrEmpty {
+                    WXClassParser.Adapter.getConversationClickListener(classes)
+                }
+                wechatClasses.conversationMenuItemSelectedListener = parseClassOrEmpty {
+                    WXClassParser.Adapter.getConversationMenuItemSelectedListener(classes)
+                }
+                wechatClasses.conversationStickyHeaderHandler = parseClassOrEmpty {
+                    WXClassParser.Adapter.getConversationStickyHeaderHandler(classes)
+                }
+                wechatClasses.conversationAvatar = parseClassOrEmpty {
+                    WXClassParser.Adapter.getConversationAvatar(classes)
+                }
             }
 
 //            toMap(wechatClasses).forEach { entry ->

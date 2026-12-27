@@ -13,6 +13,8 @@ import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.main.MainLaunc
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageHandler
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.newversion.ChatRoomActivityHook
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.newversion.VirtualConversationHook
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.play.PlayChatRoomActivityHook
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.play.PlayVirtualConversationHook
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -35,8 +37,8 @@ class PluginEntry : IXposedHookLoadPackage {
         @Volatile
         private var loadPackageClassLoader: ClassLoader? = null
 
-        /** 新版微信里模块真正依赖的关键类，能加载到这些类才算 classLoader 可用 */
-        private val KEY_CLASSES = arrayOf(
+        /** 国内版微信里模块真正依赖的关键类 */
+        private val CN_KEY_CLASSES = arrayOf(
                 "zt5.e",
                 "zt5.z",
                 "zt5.o0",
@@ -46,15 +48,42 @@ class PluginEntry : IXposedHookLoadPackage {
                 "com.tencent.mm.storage.m4"
         )
 
-        private fun canLoadKeyClasses(classLoader: ClassLoader?): Boolean {
+        /** Play 版微信里模块真正依赖的关键类 */
+        private val PLAY_KEY_CLASSES = arrayOf(
+                "iq5.e",
+                "iq5.a1",
+                "iq5.a0",
+                "lh5.a1",
+                "com.tencent.mm.storage.l4",
+                "oq5.v",
+                "com.tencent.mm.ui.LauncherUI"
+        )
+
+        private fun canLoadKeyClasses(classLoader: ClassLoader?, variant: WechatVariant): Boolean {
             if (classLoader == null) return false
+            if (variant == WechatVariant.UNKNOWN) return false
+            val names = if (variant == WechatVariant.PLAY) PLAY_KEY_CLASSES else CN_KEY_CLASSES
             return try {
-                for (name in KEY_CLASSES) {
+                for (name in names) {
                     classLoader.loadClass(name)
                 }
-                true
+                if (variant == WechatVariant.CN) {
+                    WechatVariantDetector.canLoadCn(classLoader)
+                } else {
+                    WechatVariantDetector.canLoadPlay(classLoader)
+                }
             } catch (t: Throwable) {
                 false
+            }
+        }
+
+        private fun readCidFromConfig(): Int {
+            return try {
+                WechatJsonUtils.init(null)
+                AppSaveInfo.getCidInfo()
+            } catch (t: Throwable) {
+                HookTrace.log("PluginEntry readCidFromConfig error: ${HookTrace.describeThrowable(t)}")
+                -1
             }
         }
     }
@@ -72,8 +101,10 @@ class PluginEntry : IXposedHookLoadPackage {
         }
         val loadClassLoader = param.classLoader
         loadPackageClassLoader = loadClassLoader
+        val configCid = readCidFromConfig()
+        val detectedVariant = WechatVariantDetector.detectByClassLoader(loadClassLoader)
         HookTrace.log("handleLoadPackage process=$processName classLoader=$loadClassLoader " +
-                "canLoadKeyClasses=${canLoadKeyClasses(loadClassLoader)}")
+                "configCid=$configCid detectedVariant=$detectedVariant")
 
         // 路径一（原逻辑）：Tinker 会把 Application 的 classLoader 换成打完补丁的 loader，
         // 所以在 TinkerApplication.attachBaseContext 之后拿 application.classLoader 再注册 hook
@@ -113,8 +144,11 @@ class PluginEntry : IXposedHookLoadPackage {
                         try {
                             val application = param.thisObject as Application
                             val tinkerClassLoader = application.classLoader
+                            val tinkerCid = readCidFromConfig()
+                            val tinkerVariant = WechatVariantDetector.resolve(tinkerClassLoader, tinkerCid)
                             HookTrace.log("PluginEntry, tinkerClassLoader=$tinkerClassLoader " +
-                                    "canLoadKeyClasses=${canLoadKeyClasses(tinkerClassLoader)}")
+                                    "cid=$tinkerCid variant=$tinkerVariant " +
+                                    "canLoadKeyClasses=${canLoadKeyClasses(tinkerClassLoader, tinkerVariant)}")
                             setClassloaderAndExecuteHook(tinkerClassLoader, "Tinker")
                         } catch (t: Throwable) {
                             HookTrace.log("Tinker attachBaseContext hook error: ${HookTrace.describeThrowable(t)}")
@@ -125,28 +159,42 @@ class PluginEntry : IXposedHookLoadPackage {
 
     private fun tryExecuteWithClassLoader(source: String, classLoader: ClassLoader): Boolean {
         if (executed.get()) return true
-        if (!canLoadKeyClasses(classLoader)) {
-            HookTrace.log("$source: classLoader 加载不到 zt5.e/LauncherUI 等关键类，跳过。loader=$classLoader")
-            return false
-        }
         setClassloaderAndExecuteHook(classLoader, source)
         return executed.get()
     }
 
-
     private fun setClassloaderAndExecuteHook(classLoader: ClassLoader, source: String) {
-        if (!executed.compareAndSet(false, true)) return
+        if (executed.get()) return
+        val cid = readCidFromConfig()
         var target = classLoader
-        if (!canLoadKeyClasses(classLoader)) {
+        var variant = WechatVariantDetector.resolve(target, cid)
+        var canLoad = canLoadKeyClasses(target, variant)
+
+        if (!canLoad) {
             val backup = loadPackageClassLoader
-            if (canLoadKeyClasses(backup)) {
-                HookTrace.log("$source classLoader 不可用，回退到 LoadPackageParam.classLoader")
-                target = backup!!
+            if (backup != null && backup !== target) {
+                val backupVariant = WechatVariantDetector.resolve(backup, cid)
+                if (backupVariant != WechatVariant.UNKNOWN && canLoadKeyClasses(backup, backupVariant)) {
+                    HookTrace.log("$source classLoader 不可用，回退到 LoadPackageParam.classLoader variant=$backupVariant")
+                    target = backup
+                    variant = backupVariant
+                    canLoad = true
+                }
             }
         }
+
+        if (variant == WechatVariant.UNKNOWN || !canLoad) {
+            HookTrace.log("PluginEntry, setClassloaderAndExecuteHook skip source=$source " +
+                    "cid=$cid variant=$variant loader=$target " +
+                    "cn=${WechatVariantDetector.canLoadCn(target)} play=${WechatVariantDetector.canLoadPlay(target)}")
+            return
+        }
+        if (!executed.compareAndSet(false, true)) return
+
         HookTrace.log("PluginEntry, setClassloaderAndExecuteHook source=$source loader=$target " +
-                "canLoadKeyClasses=${canLoadKeyClasses(target)}")
+                "cid=$cid variant=$variant")
         RuntimeInfo.classloader = target
+        RuntimeInfo.variant = variant
         // 配置文件缺失、为空或者格式不对都不能影响后续 hook 注册
         try {
             getConfigInfo()
@@ -154,7 +202,7 @@ class PluginEntry : IXposedHookLoadPackage {
             HookTrace.log("PluginEntry, getConfigInfo failed: ${HookTrace.describeThrowable(t)}")
             t.printStackTrace()
         }
-        hookList()
+        hookList(variant)
     }
 
     /**
@@ -190,15 +238,28 @@ class PluginEntry : IXposedHookLoadPackage {
      * 每个 hook 单独 try/catch：新版微信里旧版本的类名/方法名可能已经变了，
      * 旧 hook 注册失败不能影响新版的虚拟会话归拢（以及主界面容器注入）注册。
      */
-    private fun hookList() {
+    private fun hookList(variant: WechatVariant) {
         // 先装未捕获异常记录器，让微信崩溃时能把堆栈写进 hook.log
         HookTrace.installCrashLogger()
-        executeHookSafely("VirtualConversationHook") { VirtualConversationHook.executeHook() }
-        executeHookSafely("ChatRoomActivityHook") { ChatRoomActivityHook.executeHook() }
-        executeHookSafely("MessageHandler") { MessageHandler.executeHook() }
-        executeHookSafely("MainAdapter") { MainAdapter.executeHook() }
-        executeHookSafely("MainAdapterLongClick") { MainAdapterLongClick.executeHook() }
-        executeHookSafely("MainLauncherUI") { MainLauncherUI.executeHook() }
+        when (variant) {
+            WechatVariant.CN -> {
+                executeHookSafely("VirtualConversationHook") { VirtualConversationHook.executeHook() }
+                executeHookSafely("ChatRoomActivityHook") { ChatRoomActivityHook.executeHook() }
+                executeHookSafely("MessageHandler") { MessageHandler.executeHook() }
+                executeHookSafely("MainAdapter") { MainAdapter.executeHook() }
+                executeHookSafely("MainAdapterLongClick") { MainAdapterLongClick.executeHook() }
+                executeHookSafely("MainLauncherUI") { MainLauncherUI.executeHook() }
+            }
+            WechatVariant.PLAY -> {
+                // Play 版使用独立双策略，不注册任何依赖国内版 zt5/o61 类名的旧 Hook，
+                // 避免 ConversationReflectFunction 等静态初始化在 Play 进程里崩溃。
+                executeHookSafely("PlayVirtualConversationHook") { PlayVirtualConversationHook.executeHook() }
+                executeHookSafely("PlayChatRoomActivityHook") { PlayChatRoomActivityHook.executeHook() }
+            }
+            WechatVariant.UNKNOWN -> {
+                HookTrace.log("PluginEntry, hookList skipped: variant UNKNOWN")
+            }
+        }
         HookTrace.installCrashLogger()
         if (BuildConfig.BUILD_TYPE == "debug") {
 //                LogRecord.executeHook()

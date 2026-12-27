@@ -46,3 +46,14 @@ versionName "2.0.0"
 13. 精简模块 App：只保留群消息助手状态页，删除其他页面和入口。
 14. 版本号升级为 2.0.0，versionCode 改为 70，并同时提供 release 与 debug 两个构建版本。
 15. 日志增强：虚拟会话注入、未读群统计、免打扰判断（unreadGroup / displayType / officialS / apiMuted）等关键流程可通过 hook.log 定位问题。
+
+2026-12-27 追加：支持国内版 / Google Play 版双版本共存（仍为 2.0.0 / versionCode 70）
+
+16. 配置生成阶段读取微信 APK 的渠道号 cid：优先读取 BuildConfig.CHANNEL_ID_OVERRIDE（非 -1 时），否则解析 assets/channel.ini 的 CHANNEL 值；0 识别为国内版，1 识别为 Play 版，并把 cid 与 is_play_version 写入 config.json 顶层，配置向导同时打印识别结果。
+17. 生成配置时按 cid 分流：国内版继续使用原 WXClassParser 扫描逻辑；Play 版写入 iq5/oq5/lh5 对应的 Play 类名配置，避免再把空字符串或国内版 zt5 类名写入 Play 配置。
+18. 运行时采用“单 APK + 运行时变体识别 + 双 Hook 策略”：PluginEntry 先读 config.json 的 cid，再用 classLoader 关键类探测做一致性校验；cid 为 0 执行国内版原有 Hook，cid 为 1 执行 Play 版独立 Hook，配置缺失或切换版本后配置过期时以关键类探测兜底。
+19. Play 版主列表适配：Hook iq5.e.g(iq5.n0) 摘除 @chatroom/@im.chatroom 群聊并插入虚拟「群助手」入口；捕获 oq5.v（RecyclerView）和 iq5.a1（ListView）适配器，使用 U2(forceResetAllData) 刷新；虚拟入口使用模块蓝色图标，摘要显示最新一条群消息预览，角标只统计未开启消息免打扰的群聊未读数（c4.b 判断，displayType==2 才计入）。
+20. Play 版点击/长按/刷新适配：点击 z2.b 的虚拟会话打开官方 ConvBox 二级页面；主列表长按虚拟入口只显示「不显示该聊天」「删除该聊天」，隐藏入口后收到新群消息自动恢复；iq5.z.m / oq5.l.m 群聊变更事件被拦截并防抖触发主列表整表刷新与二级页刷新，避免单个群聊重新回到主列表。
+21. Play 版二级页面适配：复用官方 ConvBoxServiceConversationUI/FmUI，识别 Play 的列表资源 t2t、空状态资源 eri；数据来自 Play 群聊快照；复用官方 p0/r0 菜单并补充 id=5「置顶聊天/取消置顶」，置顶状态读取 m4.K/l4.h2，置顶调用 m4.S，取消置顶调用 m4.V；退出二级页时触发主列表刷新。
+22. 新增类：WechatVariant.kt（WechatVariant/WechatVariantDetector/WechatCidReader）、PlayClassConfig.kt、hook/play/PlayVirtualConversationHook.kt、hook/play/PlayChatRoomActivityHook.kt；国内版原有 Hook 逻辑保持不变。
+23. 已重新编译并交付 release 与 debug 两个 APK。

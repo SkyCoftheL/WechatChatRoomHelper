@@ -1,0 +1,1001 @@
+package com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.play
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.view.MenuItem
+import android.view.View
+import android.widget.ImageView
+import com.zdy.project.wechat_chatroom_helper.io.AppSaveInfo
+import com.zdy.project.wechat_chatroom_helper.io.model.ChatInfoModel
+import com.zdy.project.wechat_chatroom_helper.wechat.manager.DrawableMaker
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.HookTrace
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.RuntimeInfo
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import java.lang.reflect.Field
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+import java.util.ArrayList
+
+/**
+ * Google Play 版微信（iq5 / oq5 / lh5 / storage.l4 架构）的群助手主列表实现。
+ *
+ * 与国内版 VirtualConversationHook 业务一致，只是类名/短字段名全部换成 Play 版源码里的：
+ *   iq5.e.g(iq5.n0) -> iq5.o0.b ArrayList<iq5.a0>
+ *   iq5.a0: d=conv, e=名称(CharSequence), f=名称(String), g=时间, h=摘要, i=左侧图标状态, A=未读展示类型
+ *   storage.l4: i1()用户名, c1()未读数, A0()时间, H0()flag, h2()是否置顶, h2 的置顶位=0x4000000000000000
+ *   点击 z2.b(Activity, View, l4, int, u2)
+ *   长按 x3.onItemLongClick(...)，新增图标绑定 iq5.j0.a(int, iq5.s, iq5.a0, l4)
+ *
+ * 虚拟会话只存在内存里，不写 rconversation。
+ */
+object PlayVirtualConversationHook {
+
+    private const val TAG = "PlayVirtualConversationHook"
+
+    const val VIRTUAL_USERNAME = "chatroom_helper_message_box"
+    private const val VIRTUAL_NICKNAME = "群助手"
+
+    private const val CLS_E = "iq5.e"
+    private const val CLS_A0 = "iq5.a0"
+    private const val CLS_N0 = "iq5.n0"
+    private const val CLS_Z = "iq5.z"
+    private const val CLS_LAYOUT_S = "iq5.s"
+    private const val CLS_ITEM_BINDER = "iq5.j0"
+    private const val CLS_RECYCLER_ADAPTER = "oq5.v"
+    private const val CLS_LEGACY_ADAPTER = "iq5.a1"
+    private const val CLS_RECYCLER_DATA_SOURCE = "oq5.l"
+    private const val CLS_L4 = "com.tencent.mm.storage.l4"
+    private const val CLS_Z3 = "com.tencent.mm.storage.z3"
+    private const val CLS_CLICK = "com.tencent.mm.ui.conversation.z2"
+    private const val CLS_LONG_CLICK = "com.tencent.mm.ui.conversation.x3"
+    private const val CLS_UNREAD_TYPE = "com.tencent.mm.ui.conversation.c4"
+    private const val CLS_MENU_POPUP = "fw5.s0"
+    private const val CLS_MENU_SELECTED_LISTENER = "gl5.u4"
+
+    private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
+
+    private const val FIELD_O0_LIST = "b"
+    private const val FIELD_N0_FLAG_CURSOR = "c"
+    private const val FIELD_A0_CONV = "d"
+    private const val FIELD_A0_NAME_SEQ = "e"
+    private const val FIELD_A0_NAME_STR = "f"
+    private const val FIELD_A0_TIME = "g"
+    private const val FIELD_A0_CONTENT = "h"
+    private const val FIELD_A0_LEFT_DRAWABLE = "i"
+    private const val FIELD_A0_UNREAD_TYPE = "A"
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    @Volatile
+    private var pendingRefresh: Runnable? = null
+
+    @Volatile
+    private var recyclerAdapter: Any? = null
+
+    @Volatile
+    private var legacyAdapter: Any? = null
+
+    private class PendingPreloadEntry(val index: Int, val item: Any)
+
+    @Volatile
+    private var pendingPreloadEntry: PendingPreloadEntry? = null
+
+    @Volatile
+    private var chatRoomSnapshot: ArrayList<ChatInfoModel> = ArrayList()
+
+    private val snapshotLock = Any()
+    private val snapshotMap: LinkedHashMap<String, ChatInfoModel> = LinkedHashMap()
+
+    @Volatile
+    private var virtualEntryHidden = false
+
+    @Volatile
+    private var injectCallCount = 0
+
+    private val firstPageCursor: Long by lazy {
+        try {
+            val n0Class = XposedHelpers.findClass(CLS_N0, RuntimeInfo.classloader)
+            val fresh = XposedHelpers.newInstance(n0Class)
+            XposedHelpers.getLongField(fresh, FIELD_N0_FLAG_CURSOR)
+        } catch (_: Throwable) {
+            Long.MAX_VALUE
+        }
+    }
+
+    fun getChatRoomListSnapshot(): ArrayList<ChatInfoModel> =
+            synchronized(snapshotLock) { ArrayList(chatRoomSnapshot) }
+
+    fun executeHook() {
+        hookConversationDataSource()
+        hookRecyclerAndLegacyAdapters()
+        hookConversationChangeNotify()
+        hookConversationClick()
+        hookVirtualEntryAvatar()
+        hookMainLongPressMenu()
+    }
+
+    // ---------------------------------------------------------------------
+    // 1. 主列表数据源
+    // ---------------------------------------------------------------------
+
+    private fun hookConversationDataSource() {
+        try {
+            val cl = RuntimeInfo.classloader
+            val n0Class = XposedHelpers.findClass(CLS_N0, cl)
+            XposedHelpers.findAndHookMethod(CLS_E, cl, "g", n0Class,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                injectVirtualConversation(param)
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG injectVirtualConversation error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookConversationDataSource success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConversationDataSource failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun injectVirtualConversation(param: XC_MethodHook.MethodHookParam) {
+        val request = param.args.getOrNull(0) ?: return
+        val result = param.result ?: return
+        val rawList = try {
+            XposedHelpers.getObjectField(result, FIELD_O0_LIST) as? ArrayList<*>
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        if (rawList.isEmpty()) return
+
+        val dataSource = param.thisObject
+        val isFirstPage = try {
+            XposedHelpers.getLongField(request, FIELD_N0_FLAG_CURSOR) == firstPageCursor
+        } catch (_: Throwable) {
+            false
+        }
+
+        val sourceName = dataSource?.javaClass?.name ?: ""
+        // 冷启动时 oq5.v 构造函数先用 pageSize=30 预载一次；此时适配器还没构造完。
+        // 暂存虚拟项，等构造结束再塞进首帧展示列表，避免预载与后续完整加载各插一次。
+        val isRecyclerPreload = sourceName == CLS_RECYCLER_DATA_SOURCE && recyclerAdapter == null
+
+        val kept = ArrayList<Any>(rawList.size + 1)
+        val snapshot = LinkedHashMap<String, ChatInfoModel>()
+
+        var template: Any? = null
+        var templateIndex = -1
+        var pinnedTemplate: Any? = null
+
+        var totalUnread = 0
+        var mutedUnread = 0
+        var latestTime = 0L
+        var latestPreview: CharSequence = ""
+        var latestPreviewTime = -1L
+        var removedCount = 0
+
+        for (element in rawList) {
+            val item = element ?: continue
+            val conv = try {
+                XposedHelpers.getObjectField(item, FIELD_A0_CONV)
+            } catch (_: Throwable) {
+                null
+            }
+            if (conv == null) {
+                kept.add(item)
+                continue
+            }
+
+            val username = getUserName(conv)
+            if (!isGroupUsername(username)) {
+                kept.add(item)
+                continue
+            }
+            if (isWhiteList(username)) {
+                kept.add(item)
+                continue
+            }
+
+            val unread = getUnread(conv)
+            val displayType = getUnreadDisplayType(conv)
+            val muted = displayType != null && displayType != 2
+            if (unread > 0) {
+                if (muted) mutedUnread += unread else totalUnread += unread
+                HookTrace.log("$TAG unreadGroup user=$username unread=$unread muted=$muted displayType=$displayType")
+            }
+            val time = getConversationTime(conv)
+            if (time > latestTime) latestTime = time
+
+            try {
+                val preview = buildMessagePreview(item)
+                if (preview.isNotEmpty() && (latestPreview.isEmpty() || time > latestPreviewTime)) {
+                    latestPreview = preview
+                    latestPreviewTime = time
+                }
+            } catch (t: Throwable) {
+                HookTrace.log("$TAG build preview error: ${HookTrace.describeThrowable(t)}")
+            }
+
+            try {
+                snapshot[username] = buildChatInfoModel(item, conv, displayType)
+            } catch (t: Throwable) {
+                HookTrace.log("$TAG snapshot item error: ${HookTrace.describeThrowable(t)}")
+            }
+
+            if (template == null) {
+                val isPinned = isPinned(conv)
+                if (!isPinned) {
+                    template = item
+                    templateIndex = kept.size
+                } else if (pinnedTemplate == null) {
+                    pinnedTemplate = item
+                }
+            }
+            removedCount++
+        }
+
+        if (template == null && pinnedTemplate != null) {
+            template = pinnedTemplate
+            var insertAt = kept.size
+            for (i in kept.indices) {
+                val keepItem = kept[i] ?: continue
+                val keepConv = try {
+                    XposedHelpers.getObjectField(keepItem, FIELD_A0_CONV)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                if (!isPinned(keepConv)) {
+                    insertAt = i
+                    break
+                }
+            }
+            templateIndex = insertAt
+        }
+
+        synchronized(snapshotLock) {
+            for ((key, value) in snapshot) snapshotMap[key] = value
+            chatRoomSnapshot = ArrayList(snapshotMap.values)
+        }
+        if (snapshot.isNotEmpty()) {
+            PlayChatRoomActivityHook.scheduleRefresh(350L)
+        }
+
+        val callNo = ++injectCallCount
+        if (isFirstPage && template != null) {
+            if (virtualEntryHidden) {
+                HookTrace.log("$TAG virtual entry hidden, skip main list insert")
+            } else {
+                val virtualItem = createVirtualItem(dataSource, template, totalUnread, latestTime, latestPreview)
+                if (virtualItem != null) {
+                    if (isRecyclerPreload) {
+                        pendingPreloadEntry = PendingPreloadEntry(templateIndex.coerceIn(0, kept.size), virtualItem)
+                        HookTrace.log("$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread")
+                    } else if (templateIndex in 0..kept.size) {
+                        kept.add(templateIndex, virtualItem)
+                    }
+                }
+            }
+        }
+
+        XposedHelpers.setObjectField(result, FIELD_O0_LIST, kept)
+
+        if (callNo <= 4 || removedCount == 0) {
+            HookTrace.log("$TAG inject: call=$callNo source=$sourceName raw=${rawList.size} " +
+                    "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
+                    "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread")
+        }
+        if (callNo <= 2 && snapshot.isNotEmpty()) {
+            snapshot.entries.take(3).forEach { (username, model) ->
+                HookTrace.log("$TAG snapshot item: $username | ${model.nickname} | ${model.content.take(80)} | ${model.conversationTime}")
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 2. 适配器捕获 / 刷新
+    // ---------------------------------------------------------------------
+
+    private fun hookRecyclerAndLegacyAdapters() {
+        try {
+            val cl = RuntimeInfo.classloader
+            XposedBridge.hookAllConstructors(XposedHelpers.findClass(CLS_RECYCLER_ADAPTER, cl),
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                recyclerAdapter = param.thisObject
+                                HookTrace.log("$TAG recycler adapter captured: ${param.thisObject?.javaClass?.name}")
+                                applyPendingPreloadToAdapter(param.thisObject)
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG recycler adapter capture error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            XposedBridge.hookAllConstructors(XposedHelpers.findClass(CLS_LEGACY_ADAPTER, cl),
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                legacyAdapter = param.thisObject
+                                HookTrace.log("$TAG legacy adapter captured: ${param.thisObject?.javaClass?.name}")
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookRecyclerAndLegacyAdapters success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookRecyclerAndLegacyAdapters failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun applyPendingPreloadToAdapter(adapter: Any) {
+        if (virtualEntryHidden) {
+            pendingPreloadEntry = null
+            return
+        }
+        val pending = pendingPreloadEntry ?: return
+        pendingPreloadEntry = null
+        try {
+            val mvvmList = findMvvmList(adapter)
+            val currentList = findMvvmDisplayList(mvvmList)
+            if (currentList == null) {
+                HookTrace.log("$TAG applyPendingPreload: display list not found in ${mvvmList.javaClass.name}")
+                return
+            }
+            if (containsVirtualItem(currentList)) return
+            val idx = pending.index.coerceIn(0, currentList.size)
+            @Suppress("UNCHECKED_CAST")
+            (currentList as ArrayList<Any>).add(idx, pending.item)
+            HookTrace.log("$TAG applyPendingPreload ok: idx=$idx size=${currentList.size}")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG applyPendingPreload failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun findMvvmList(adapter: Any): Any {
+        for (name in arrayOf("I", "f167904r")) {
+            try {
+                val v = XposedHelpers.getObjectField(adapter, name)
+                if (v != null) return v
+            } catch (_: Throwable) {
+            }
+        }
+        var best: Any? = null
+        for (field in adapter.javaClass.declaredFields) {
+            try {
+                field.isAccessible = true
+                val v = field.get(adapter) ?: continue
+                if (v.javaClass.name.contains("ConcurrentMvvmList") || v.javaClass.name.contains("MvvmList")) {
+                    best = v
+                    break
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return best ?: adapter
+    }
+
+    private fun findMvvmDisplayList(mvvmList: Any): ArrayList<*>? {
+        for (name in arrayOf("r", "f167904r")) {
+            try {
+                val value = XposedHelpers.getObjectField(mvvmList, name)
+                if (value is ArrayList<*>) return value
+            } catch (_: Throwable) {
+            }
+        }
+        return try {
+            var fallback: ArrayList<*>? = null
+            for (field in mvvmList.javaClass.declaredFields) {
+                if (ArrayList::class.java.isAssignableFrom(field.type)) {
+                    field.isAccessible = true
+                    val value = field.get(mvvmList) as? ArrayList<*> ?: continue
+                    if (fallback == null || value.isNotEmpty()) fallback = value
+                }
+            }
+            fallback
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun containsVirtualItem(list: List<*>): Boolean {
+        for (element in list) {
+            val item = element ?: continue
+            try {
+                val conv = XposedHelpers.getObjectField(item, FIELD_A0_CONV) ?: continue
+                if (getUserName(conv) == VIRTUAL_USERNAME) return true
+            } catch (_: Throwable) {
+            }
+        }
+        return false
+    }
+
+    fun scheduleFullRefresh() {
+        try {
+            mainHandler.post {
+                pendingRefresh?.let { mainHandler.removeCallbacks(it) }
+                val runnable = Runnable {
+                    var done = false
+                    val recycler = recyclerAdapter
+                    if (recycler != null) {
+                        try {
+                            XposedHelpers.callMethod(recycler, "U2")
+                            done = true
+                            HookTrace.log("$TAG scheduleFullRefresh -> recyclerAdapter.U2(forceResetAllData)")
+                        } catch (t: Throwable) {
+                            HookTrace.log("$TAG recyclerAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
+                        }
+                    }
+                    val legacy = legacyAdapter
+                    if (legacy != null) {
+                        try {
+                            XposedHelpers.callMethod(legacy, "U2")
+                            done = true
+                            HookTrace.log("$TAG scheduleFullRefresh -> legacyAdapter.U2(forceResetAllData)")
+                        } catch (t: Throwable) {
+                            HookTrace.log("$TAG legacyAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
+                        }
+                    }
+                    if (!done) {
+                        HookTrace.log("$TAG scheduleFullRefresh: no refresh target")
+                    }
+                }
+                pendingRefresh = runnable
+                mainHandler.postDelayed(runnable, 250)
+            }
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG scheduleFullRefresh error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 3. 会话变更通知
+    // ---------------------------------------------------------------------
+
+    private fun hookConversationChangeNotify() {
+        try {
+            val cl = RuntimeInfo.classloader
+            // ListView 分支：iq5.z.m(int, String)
+            XposedHelpers.findAndHookMethod(CLS_Z, cl, "m",
+                    Int::class.javaPrimitiveType, String::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            handleConversationNotify(param.thisObject, param.args.getOrNull(0) as? Int, param.args.getOrNull(1) as? String, param)
+                        }
+                    })
+            // RecyclerView 分支：oq5.l.m(ConcurrentMvvmList, int, String)
+            XposedBridge.hookAllMethods(XposedHelpers.findClass(CLS_RECYCLER_DATA_SOURCE, cl), "m",
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val args = param.args ?: return
+                            if (args.size != 3) return
+                            handleConversationNotify(param.thisObject, args[1] as? Int, args[2] as? String, param)
+                        }
+                    })
+            HookTrace.log("$TAG hookConversationChangeNotify success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConversationChangeNotify failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun handleConversationNotify(dataSource: Any?, type: Int?, username: String?, param: XC_MethodHook.MethodHookParam) {
+        try {
+            if (type == null || username == null) return
+            if (!isGroupUsername(username)) return
+            if (type != 2 && type != 3 && type != 4 && type != 5) return
+            if (isWhiteList(username)) return
+
+            HookTrace.log("$TAG notify: type=$type user=$username source=${dataSource?.javaClass?.name}")
+            refreshSingleChatRoom(dataSource, username, type)
+
+            // 群聊的增量更新不交给官方处理，避免单个群聊又被塞回主列表
+            param.result = null
+            scheduleFullRefresh()
+            PlayChatRoomActivityHook.scheduleRefresh(150L)
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG handleConversationNotify error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun refreshSingleChatRoom(dataSource: Any?, username: String, type: Int) {
+        try {
+            if (dataSource == null) return
+            val fresh = try {
+                XposedHelpers.callMethod(dataSource, "h", username)
+            } catch (t: Throwable) {
+                HookTrace.log("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
+                return
+            }
+            if (fresh == null) {
+                HookTrace.log("$TAG refreshSingleChatRoom: h($username) null type=$type")
+                return
+            }
+            val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
+            val displayType = getUnreadDisplayType(conv)
+            val model = buildChatInfoModel(fresh, conv, displayType)
+            val previous = synchronized(snapshotLock) { snapshotMap[username] }
+            val previousUnread = previous?.unReadCount ?: 0
+            val previousTime = previous?.field_conversationTime ?: 0L
+            synchronized(snapshotLock) {
+                snapshotMap[username] = model
+                chatRoomSnapshot = ArrayList(snapshotMap.values)
+            }
+            if (virtualEntryHidden && (model.unReadCount > previousUnread || model.field_conversationTime > previousTime)) {
+                virtualEntryHidden = false
+                HookTrace.log("$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}")
+                scheduleFullRefresh()
+            }
+            HookTrace.log("$TAG refreshSingleChatRoom ok type=$type user=$username " +
+                    "content=${model.content.take(60)} time=${model.conversationTime}")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 4. 点击
+    // ---------------------------------------------------------------------
+
+    private fun hookConversationClick() {
+        try {
+            val cl = RuntimeInfo.classloader
+            val clickClass = XposedHelpers.findClass(CLS_CLICK, cl)
+            XposedBridge.hookAllMethods(clickClass, "b", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    try {
+                        val args = param.args ?: return
+                        if (args.size < 3) return
+                        val conv = args[2] ?: return
+                        if (!CLS_L4.let { conv.javaClass.name == it || XposedHelpers.findClass(it, cl).isInstance(conv) }) return
+                        val username = getUserName(conv)
+                        if (username != VIRTUAL_USERNAME) return
+                        val activity = args[0] as? Activity
+                                ?: (args.getOrNull(1) as? View)?.let { findActivity(it.context) }
+                        HookTrace.log("$TAG virtual conversation clicked")
+                        param.result = true
+                        if (activity != null) {
+                            PlayChatRoomActivityHook.launch(activity)
+                        } else {
+                            HookTrace.log("$TAG click: activity is null")
+                        }
+                    } catch (t: Throwable) {
+                        HookTrace.log("$TAG onConversationClick error: ${HookTrace.describeThrowable(t)}")
+                    }
+                }
+            })
+            HookTrace.log("$TAG hookConversationClick success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookConversationClick failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 5. 虚拟入口头像
+    // ---------------------------------------------------------------------
+
+    private fun hookVirtualEntryAvatar() {
+        try {
+            val cl = RuntimeInfo.classloader
+            val j0Class = XposedHelpers.findClass(CLS_ITEM_BINDER, cl)
+            val sClass = XposedHelpers.findClass(CLS_LAYOUT_S, cl)
+            val a0Class = XposedHelpers.findClass(CLS_A0, cl)
+            val l4Class = XposedHelpers.findClass(CLS_L4, cl)
+            XposedHelpers.findAndHookMethod(j0Class, "a",
+                    Int::class.javaPrimitiveType, sClass, a0Class, l4Class,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                val item = param.args.getOrNull(2) ?: return
+                                val conv = XposedHelpers.getObjectField(item, FIELD_A0_CONV) ?: return
+                                if (getUserName(conv) != VIRTUAL_USERNAME) return
+                                val holder = param.args.getOrNull(1) ?: return
+                                val avatar = XposedHelpers.getObjectField(holder, "a") as? ImageView ?: return
+                                avatar.setImageDrawable(DrawableMaker.handleAvatarDrawable(avatar.context))
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookVirtualEntryAvatar success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookVirtualEntryAvatar failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 6. 主页长按群助手入口：只保留「不显示该聊天」「删除该聊天」
+    // ---------------------------------------------------------------------
+
+    private fun hookMainLongPressMenu() {
+        try {
+            val cl = RuntimeInfo.classloader
+            val x3Class = XposedHelpers.findClass(CLS_LONG_CLICK, cl)
+            XposedHelpers.findAndHookMethod(x3Class, "onItemLongClick",
+                    android.widget.AdapterView::class.java, View::class.java,
+                    Int::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val view = param.args.getOrNull(1) as? View ?: return
+                                val talker = getLongPressTalker(view)
+                                if (talker != VIRTUAL_USERNAME) return
+                                HookTrace.log("$TAG main virtual entry long pressed")
+                                param.result = true
+                                showMainVirtualMenu(view)
+                            } catch (t: Throwable) {
+                                HookTrace.log("$TAG main long press error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.log("$TAG hookMainLongPressMenu success")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hookMainLongPressMenu failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun getLongPressTalker(view: View): String? {
+        val tag = try {
+            view.tag
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        for (name in arrayOf("m", "f323538m")) {
+            try {
+                val v = XposedHelpers.getObjectField(tag, name)
+                if (v is String) return v
+            } catch (_: Throwable) {
+            }
+        }
+        // 兜底：扫描 tag 里的 String 字段，查找虚拟 username
+        try {
+            for (field in tag.javaClass.declaredFields) {
+                field.isAccessible = true
+                val v = field.get(tag)
+                if (v is String && v == VIRTUAL_USERNAME) return v
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    private fun showMainVirtualMenu(view: View) {
+        val activity = findActivity(view.context) ?: return
+        try {
+            val cl = RuntimeInfo.classloader
+            val popupClass = XposedHelpers.findClass(CLS_MENU_POPUP, cl)
+            val popup = XposedHelpers.newInstance(popupClass, activity)
+            val listener = View.OnCreateContextMenuListener { menu, _, _ ->
+                menu.add(0, 3, 0, "不显示该聊天")
+                menu.add(0, 4, 0, "删除该聊天")
+            }
+            val listenerClass = XposedHelpers.findClass(CLS_MENU_SELECTED_LISTENER, cl)
+            val proxy = Proxy.newProxyInstance(listenerClass.classLoader ?: cl, arrayOf<Class<*>>(listenerClass),
+                    object : InvocationHandler {
+                        override fun invoke(proxy: Any?, method: Method, args: Array<out Any?>?): Any? {
+                            if (method.name == "onMMMenuItemSelected") {
+                                val item = args?.getOrNull(0) as? MenuItem
+                                val title = try {
+                                    item?.title?.toString() ?: ""
+                                } catch (_: Throwable) {
+                                    ""
+                                }
+                                HookTrace.log("$TAG main virtual menu selected id=${item?.itemId} title=$title")
+                                hideVirtualEntry("main menu: $title")
+                                return null
+                            }
+                            return when (method.name) {
+                                "equals" -> proxy === args?.getOrNull(0)
+                                "hashCode" -> System.identityHashCode(proxy)
+                                "toString" -> "PlayMainVirtualMenuProxy"
+                                else -> null
+                            }
+                        }
+                    })
+            XposedHelpers.callMethod(popup, "g", view, 0, 0L, listener, proxy, 0, 0)
+            HookTrace.log("$TAG main virtual menu shown via official popup")
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG official main menu failed, fallback AlertDialog: ${HookTrace.describeThrowable(t)}")
+            try {
+                AlertDialog.Builder(activity)
+                        .setItems(arrayOf("不显示该聊天", "删除该聊天")) { _, which ->
+                            hideVirtualEntry(if (which == 0) "main menu: 不显示该聊天" else "main menu: 删除该聊天")
+                        }
+                        .show()
+            } catch (t2: Throwable) {
+                HookTrace.log("$TAG fallback AlertDialog failed: ${HookTrace.describeThrowable(t2)}")
+            }
+        }
+    }
+
+    fun hideVirtualEntry(reason: String) {
+        try {
+            virtualEntryHidden = true
+            HookTrace.log("$TAG hideVirtualEntry: $reason -> main list refresh")
+            scheduleFullRefresh()
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG hideVirtualEntry error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 7. 创建虚拟 a0 / 快照
+    // ---------------------------------------------------------------------
+
+    private fun createVirtualItem(
+            dataSource: Any?,
+            template: Any,
+            totalUnread: Int,
+            latestTime: Long,
+            latestPreview: CharSequence
+    ): Any? {
+        return try {
+            val cl = RuntimeInfo.classloader
+            val a0Class = XposedHelpers.findClass(CLS_A0, cl)
+            val l4Class = XposedHelpers.findClass(CLS_L4, cl)
+            val templateConv = XposedHelpers.getObjectField(template, FIELD_A0_CONV)
+
+            val conv = XposedHelpers.newInstance(l4Class, VIRTUAL_USERNAME)
+            if (totalUnread > 0) {
+                runCatching { XposedHelpers.callMethod(conv, "W1", totalUnread) }
+            }
+            if (latestTime > 0) {
+                runCatching { XposedHelpers.callMethod(conv, "n1", latestTime) }
+            }
+            val rawFlag = try {
+                (XposedHelpers.callMethod(templateConv, "H0") as? Long) ?: 0L
+            } catch (_: Throwable) {
+                0L
+            }
+            val flag = rawFlag and CONVERSATION_FLAG_PINNED.inv()
+            runCatching { XposedHelpers.callMethod(conv, "u1", flag) }
+            // 避免 null 字段进入 l4 的展示逻辑
+            runCatching { XposedHelpers.callMethod(conv, "p1", "") }
+            runCatching { XposedHelpers.callMethod(conv, "m1", "") }
+            runCatching { XposedHelpers.callMethod(conv, "K1", "0") }
+            runCatching { XposedHelpers.callMethod(conv, "k1", 0) }
+            runCatching { XposedHelpers.callMethod(conv, "b2", 0) }
+
+            val builtByOfficial = tryBuildItemByOfficial(dataSource, conv)
+            val virtual: Any = if (builtByOfficial != null) {
+                builtByOfficial
+            } else {
+                val manual = XposedHelpers.newInstance(a0Class)
+                copyNonDisplayFields(template, manual)
+                manual
+            }
+
+            XposedHelpers.setObjectField(virtual, FIELD_A0_CONV, conv)
+            XposedHelpers.setObjectField(virtual, FIELD_A0_NAME_SEQ, VIRTUAL_NICKNAME)
+            XposedHelpers.setObjectField(virtual, FIELD_A0_NAME_STR, VIRTUAL_NICKNAME)
+            val summary: CharSequence = if (latestPreview.isNotEmpty()) latestPreview else "暂无群聊新消息"
+            XposedHelpers.setObjectField(virtual, FIELD_A0_CONTENT, summary)
+            val timeText: CharSequence = if (latestTime > 0 && dataSource != null) {
+                try {
+                    XposedHelpers.callMethod(dataSource, "f", conv) as? CharSequence ?: ""
+                } catch (_: Throwable) {
+                    ""
+                }
+            } else {
+                ""
+            }
+            XposedHelpers.setObjectField(virtual, FIELD_A0_TIME, timeText)
+            // 官方 j0.a 在 i != -1 时直接 getDrawable(i)，虚拟项必须保持 -1 防止 Resource ID 0x0 闪退
+            XposedHelpers.setObjectField(virtual, FIELD_A0_LEFT_DRAWABLE, -1)
+            // 未读展示类型：2=普通未读数字（主列表显示角标），0=不显示
+            XposedHelpers.setObjectField(virtual, FIELD_A0_UNREAD_TYPE, if (totalUnread > 0) 2 else 0)
+            // 清掉可能从模板/联系人状态带过来的展示标志，避免虚拟入口出现草稿、免打扰图标、@ 提示等
+            runCatching { XposedHelpers.setObjectField(virtual, "q", false) }
+            runCatching { XposedHelpers.setObjectField(virtual, "r", false) }
+            runCatching { XposedHelpers.setObjectField(virtual, "s", false) }
+            runCatching { XposedHelpers.setObjectField(virtual, "u", false) }
+            runCatching { XposedHelpers.setObjectField(virtual, "v", false) }
+            runCatching { XposedHelpers.setObjectField(virtual, "y", false) }
+            runCatching { XposedHelpers.setObjectField(virtual, "z", "") }
+            runCatching { XposedHelpers.setObjectField(virtual, "m", -1) }
+            runCatching { XposedHelpers.setObjectField(virtual, "n", -1) }
+
+            if (injectCallCount <= 3) {
+                HookTrace.log("$TAG virtual item created unread=$totalUnread preview=${summary.toString().take(60)}")
+            }
+            virtual
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG createVirtualItem error: ${HookTrace.describeThrowable(t)}")
+            null
+        }
+    }
+
+    private fun tryBuildItemByOfficial(dataSource: Any?, conv: Any): Any? {
+        if (dataSource == null) return null
+        return try {
+            val cl = RuntimeInfo.classloader
+            val a0Class = XposedHelpers.findClass(CLS_A0, cl)
+            val l4Class = XposedHelpers.findClass(CLS_L4, cl)
+            val z3Class = XposedHelpers.findClass(CLS_Z3, cl)
+            val buildMethod = XposedHelpers.findMethodExact(CLS_E, cl, "d", l4Class, z3Class)
+            val item = buildMethod.invoke(dataSource, conv, null)
+            if (item != null && a0Class.isInstance(item)) item else null
+        } catch (t: Throwable) {
+            HookTrace.log("$TAG tryBuildItemByOfficial failed: ${HookTrace.describeThrowable(t)}")
+            null
+        }
+    }
+
+    private val NON_DISPLAY_A0_FIELDS = arrayOf("j", "k", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z")
+
+    private fun copyNonDisplayFields(from: Any, to: Any) {
+        for (name in NON_DISPLAY_A0_FIELDS) {
+            try {
+                XposedHelpers.setObjectField(to, name, XposedHelpers.getObjectField(from, name))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun buildMessagePreview(item: Any): CharSequence {
+        val name = (XposedHelpers.getObjectField(item, FIELD_A0_NAME_SEQ) as? CharSequence)?.toString()
+                ?: (XposedHelpers.getObjectField(item, FIELD_A0_NAME_STR) as? String)
+                ?: ""
+        val content = (XposedHelpers.getObjectField(item, FIELD_A0_CONTENT) as? CharSequence)?.toString() ?: ""
+        val cleanContent = content.replace('\n', ' ').trim()
+        val cleanName = name.replace('\n', ' ').trim()
+        return when {
+            cleanName.isNotEmpty() && cleanContent.isNotEmpty() -> "$cleanName: $cleanContent"
+            cleanContent.isNotEmpty() -> cleanContent
+            else -> ""
+        }
+    }
+
+    private fun buildChatInfoModel(item: Any, conv: Any, displayType: Int?): ChatInfoModel {
+        val displayName = (XposedHelpers.getObjectField(item, FIELD_A0_NAME_SEQ) as? CharSequence)
+                ?: (XposedHelpers.getObjectField(item, FIELD_A0_NAME_STR) as? String)
+                ?: ""
+        val content = (XposedHelpers.getObjectField(item, FIELD_A0_CONTENT) as? CharSequence) ?: ""
+        val timeText = (XposedHelpers.getObjectField(item, FIELD_A0_TIME) as? CharSequence) ?: ""
+        val unread = getUnread(conv)
+        val time = getConversationTime(conv)
+        val flagValue = getFlag(conv)
+        val userName = getUserName(conv)
+
+        return ChatInfoModel().apply {
+            field_username = userName
+            field_nickname = displayName
+            nickname = displayName.toString().ifEmpty { "群聊" }
+            field_content = content
+            this.content = content.toString()
+            field_conversationTime = time
+            conversationTime = timeText.toString()
+            field_unReadCount = unread
+            unReadCount = unread
+            field_unReadMuteCount = 0
+            unReadMuteCount = 0
+            field_flag = flagValue
+            stickyFlag = if ((flagValue and CONVERSATION_FLAG_PINNED) != 0L) 1L else 0L
+            // 二级页面适配器：true=正常群显示未读数字，false=免打扰群显示免打扰图标+红点。
+            // c4.b 在未读为 0 时统一返回 0，不能拿它判断“是否免打扰”，所以无未读时单独查联系人免打扰状态。
+            val muted = if (unread > 0 && displayType != null) {
+                displayType != 2
+            } else {
+                isConversationMuted(userName)
+            }
+            chatRoomMuteFlag = !muted
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 工具方法：全部使用 Play 源码里的真实短方法名/短字段名
+    // ---------------------------------------------------------------------
+
+    private fun isGroupUsername(username: String): Boolean {
+        return username.endsWith("@chatroom") || username.endsWith("@im.chatroom")
+    }
+
+    private fun getUserName(conv: Any): String {
+        return try {
+            XposedHelpers.callMethod(conv, "i1") as? String ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun getUnread(conv: Any): Int {
+        return try {
+            XposedHelpers.callMethod(conv, "c1") as? Int ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun getConversationTime(conv: Any): Long {
+        return try {
+            XposedHelpers.callMethod(conv, "A0") as? Long ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    private fun getFlag(conv: Any): Long {
+        return try {
+            XposedHelpers.callMethod(conv, "H0") as? Long ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    private fun isPinned(conv: Any): Boolean {
+        return (getFlag(conv) and CONVERSATION_FLAG_PINNED) != 0L
+    }
+
+    private fun getUnreadDisplayType(conv: Any): Int? {
+        return try {
+            XposedHelpers.callStaticMethod(
+                    XposedHelpers.findClass(CLS_UNREAD_TYPE, RuntimeInfo.classloader), "b", conv) as? Int
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 查询群联系人是否开启消息免打扰（Play 版 c4.b 无未读时返回 0，不能直接复用做显示判断）。
+     * 对应官方 c4.b 免打扰分支：c61.d2.S(contact) && contact.E2()，或群聊 contact.T == 0。
+     */
+    private fun isConversationMuted(username: String): Boolean {
+        if (username.isEmpty()) return false
+        return try {
+            val cl = RuntimeInfo.classloader
+            val base = XposedHelpers.callStaticMethod(XposedHelpers.findClass("c61.h9", cl), "b")
+            val contactStorage = XposedHelpers.callMethod(base, "r")
+            val contact = XposedHelpers.callMethod(contactStorage, "n", username, true) ?: return false
+            val e2 = try {
+                XposedHelpers.callMethod(contact, "E2") as? Boolean ?: false
+            } catch (_: Throwable) {
+                false
+            }
+            if (e2) {
+                val mutedFlag = try {
+                    XposedHelpers.callStaticMethod(XposedHelpers.findClass("c61.d2", cl), "S", contact) as? Boolean
+                } catch (_: Throwable) {
+                    null
+                }
+                if (mutedFlag == true) return true
+            }
+            val isGroup = try {
+                XposedHelpers.callStaticMethod(XposedHelpers.findClass(CLS_Z3, cl), "V4", username) as? Boolean ?: false
+            } catch (_: Throwable) {
+                false
+            }
+            if (isGroup) {
+                val notify = try {
+                    XposedHelpers.getIntField(contact, "T")
+                } catch (_: Throwable) {
+                    -1
+                }
+                if (notify == 0) return true
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isWhiteList(username: String): Boolean {
+        return try {
+            AppSaveInfo.getWhiteList(AppSaveInfo.WHITE_LIST_CHAT_ROOM).contains(username)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun findActivity(context: Context?): Activity? {
+        var ctx = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx
+            ctx = ctx.baseContext
+        }
+        return ctx as? Activity
+    }
+}

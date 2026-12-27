@@ -17,6 +17,10 @@ import com.zdy.project.wechat_chatroom_helper.helper.ui.config.SyncHandler.Compa
 import com.zdy.project.wechat_chatroom_helper.io.AppSaveInfo
 import com.zdy.project.wechat_chatroom_helper.io.WechatJsonUtils
 import com.zdy.project.wechat_chatroom_helper.utils.DeviceUtils
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.PlayClassConfig
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.WechatCidReader
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.WechatVariant
+import com.zdy.project.wechat_chatroom_helper.wechat.plugins.WechatVariantDetector
 import com.zdy.project.wechat_chatroom_helper.wechat.plugins.classparser.WXClassParser
 import dalvik.system.DexClassLoader
 import net.dongliu.apk.parser.ApkFile
@@ -53,6 +57,14 @@ class ClassParseSyncTask(syncHandler: SyncHandler, activity: Activity) : AsyncTa
             val dexClasses = apkFile.dexClasses
             val classLoader = DexClassLoader(srcPath, optimizedDirectory, null, weakA.get()?.classLoader)
 
+            val cid = WechatCidReader.readCid(srcPath, classLoader)
+            val variant = when (WechatVariantDetector.variantFromCid(cid)) {
+                WechatVariant.UNKNOWN -> WechatVariantDetector.detectByClassLoader(classLoader)
+                else -> WechatVariantDetector.variantFromCid(cid)
+            }
+            AppSaveInfo.setCidInfo(cid)
+            AppSaveInfo.setPlayVersionInfo(variant == WechatVariant.PLAY)
+
 
             sendMessageToHandler(makeTypeSpec(HANDLER_TEXT_ADDITION, TEXT_COLOR_NORMAL),
                     weakA.get()!!.getString(R.string.config_step3_text1),
@@ -78,24 +90,32 @@ class ClassParseSyncTask(syncHandler: SyncHandler, activity: Activity) : AsyncTa
                         }
                     }
 
-            configData["conversationWithCacheAdapter"] = parseAdapterName("conversationWithCacheAdapter") {
-                WXClassParser.Adapter.getConversationWithCacheAdapter(classes)
-            }
-            configData["conversationLongClickListener"] = parseAdapterName("conversationLongClickListener") {
-                WXClassParser.Adapter.getConversationLongClickListener(classes)
-            }
-            configData["conversationClickListener"] = parseAdapterName("conversationClickListener") {
-                WXClassParser.Adapter.getConversationClickListener(classes)
-            }
-            configData["conversationMenuItemSelectedListener"] = parseAdapterName("conversationMenuItemSelectedListener") {
-                WXClassParser.Adapter.getConversationMenuItemSelectedListener(classes)
-            }
-            configData["conversationStickyHeaderHandler"] = parseAdapterName("conversationStickyHeaderHandler") {
-                WXClassParser.Adapter.getConversationStickyHeaderHandler(classes)
-            }
-          //  configData["logcat"] = parseAnnotatedElementToName(WXClassParser.PlatformTool.getLogcat(classes))
-            configData["conversationAvatar"] = parseAdapterName("conversationAvatar") {
-                WXClassParser.Adapter.getConversationAvatar(classes)
+            if (variant == WechatVariant.PLAY) {
+                configData.putAll(PlayClassConfig.build(classLoader))
+                sendMessageToHandler(makeTypeSpec(HANDLER_TEXT_ADDITION, TEXT_COLOR_NORMAL),
+                        "识别微信版本：cid=$cid，Play 版配置")
+            } else {
+                configData["conversationWithCacheAdapter"] = parseAdapterName("conversationWithCacheAdapter") {
+                    WXClassParser.Adapter.getConversationWithCacheAdapter(classes)
+                }
+                configData["conversationLongClickListener"] = parseAdapterName("conversationLongClickListener") {
+                    WXClassParser.Adapter.getConversationLongClickListener(classes)
+                }
+                configData["conversationClickListener"] = parseAdapterName("conversationClickListener") {
+                    WXClassParser.Adapter.getConversationClickListener(classes)
+                }
+                configData["conversationMenuItemSelectedListener"] = parseAdapterName("conversationMenuItemSelectedListener") {
+                    WXClassParser.Adapter.getConversationMenuItemSelectedListener(classes)
+                }
+                configData["conversationStickyHeaderHandler"] = parseAdapterName("conversationStickyHeaderHandler") {
+                    WXClassParser.Adapter.getConversationStickyHeaderHandler(classes)
+                }
+              //  configData["logcat"] = parseAnnotatedElementToName(WXClassParser.PlatformTool.getLogcat(classes))
+                configData["conversationAvatar"] = parseAdapterName("conversationAvatar") {
+                    WXClassParser.Adapter.getConversationAvatar(classes)
+                }
+                sendMessageToHandler(makeTypeSpec(HANDLER_TEXT_ADDITION, TEXT_COLOR_NORMAL),
+                        "识别微信版本：cid=$cid，国内版配置")
             }
 
 

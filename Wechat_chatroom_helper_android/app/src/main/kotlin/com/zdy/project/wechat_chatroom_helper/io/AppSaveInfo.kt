@@ -33,6 +33,7 @@ object AppSaveInfo {
 
     private const val HAS_SUIT_WECHAT_DATA = "has_suit_wechat_data"
     private const val IS_PLAY_VERSION = "is_play_version"
+    private const val CID = "cid"
     private const val HELPER_VERSIONCODE = "helper_versionCode"
     private const val WECHAT_VERSION = "wechat_version"
     private const val WECHAT_VERSION_NAME = "wechat_version_name"
@@ -283,6 +284,15 @@ object AppSaveInfo {
 
     fun setPlayVersionInfo(value: Boolean) {
         WechatJsonUtils.putJsonValue(IS_PLAY_VERSION, value)
+    }
+
+    /** 微信渠道号 cid：0=国内版，1=Play 版，-1=未知/未生成 */
+    fun getCidInfo(): Int {
+        return WechatJsonUtils.getJsonValue(CID, -1)
+    }
+
+    fun setCidInfo(value: Int) {
+        WechatJsonUtils.putJsonValue(CID, value)
     }
 
     fun helpVersionCodeInfo(): String {
