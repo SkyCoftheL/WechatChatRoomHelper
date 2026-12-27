@@ -155,6 +155,20 @@ object VirtualConversationHook {
     fun getChatRoomListSnapshot(): ArrayList<ChatInfoModel> =
             synchronized(snapshotLock) { ArrayList(chatRoomSnapshot) }
 
+    /**
+     * 与微信官方会话列表保持一致：SQL 排序为 order by flag desc, conversationTime desc。
+     * flag 高位包含置顶等状态，低 56 位是最近消息时间；先按原始 flag 降序，再按会话时间降序。
+     * 调用方必须已经持有 snapshotLock。
+     */
+    private fun buildSortedSnapshotLocked(): ArrayList<ChatInfoModel> {
+        val sorted = ArrayList(snapshotMap.values)
+        sorted.sortWith(
+                compareByDescending<ChatInfoModel> { it.field_flag }
+                        .thenByDescending { it.field_conversationTime }
+        )
+        return sorted
+    }
+
     fun executeHook() {
         hookConversationDataSource()
         hookConversationChangeNotify()
@@ -660,7 +674,7 @@ object VirtualConversationHook {
             for ((key, value) in snapshot) {
                 snapshotMap[key] = value
             }
-            chatRoomSnapshot = ArrayList(snapshotMap.values)
+            chatRoomSnapshot = buildSortedSnapshotLocked()
         }
         // 官方会话列表刷新后，群聊的最新消息预览/未读数快照也随之更新；
         // 二级页面（群助手）如果正开着，稍后按新快照刷新一次列表
@@ -729,7 +743,7 @@ object VirtualConversationHook {
             val previousTime = previous?.field_conversationTime ?: 0L
             synchronized(snapshotLock) {
                 snapshotMap[username] = model
-                chatRoomSnapshot = ArrayList(snapshotMap.values)
+                chatRoomSnapshot = buildSortedSnapshotLocked()
             }
             com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
             if (virtualEntryHidden && (model.unReadCount > previousUnread || model.field_conversationTime > previousTime)) {

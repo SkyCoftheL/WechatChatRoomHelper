@@ -64,3 +64,9 @@ versionName "2.0.0"
 25. 热路径普通日志（主列表注入、群聊通知、单群刷新、整表刷新、二级页刷新、未读统计等）全部改为 debug{} 懒加载，release 构建下不拼接字符串、不调用 XposedBridge.log、不写文件。
 26. 只保留微信主进程 com.tencent.mm 的 Hook：PluginEntry 在读取配置和注册 Hook 前判断 processName，`:appbrand0`、`:appbrand1`、`:tools`、`:push` 等子进程直接跳过；processName 为空时按主进程兜底。
 27. 版本号改为 2.1.2，versionCode 改为 72，并重新编译交付 release/debug 两个 APK。
+28. 修复群助手二级页面消息条目不按时间排序的问题：快照列表改为与微信官方会话列表一致，按原始 flag 降序、会话时间 conversationTime 降序排列（对应官方 SQL order by flag desc, conversationTime desc）；Play 版与国内版均在快照合并及单群更新后重新排序，随后重新编译 release/debug 两个 APK。
+
+2026-12-27 追加：版本号升级为 2.1.3 / versionCode 73
+
+29. 确认国内版同样存在二级页面快照按首次插入顺序展示的问题，官方国内版会话查询同样使用 order by flag desc, conversationTime desc；国内版 VirtualConversationHook 已与 Play 版一致改为原始 flag 降序、conversationTime 降序排序，并在快照合并与单群刷新后重新排序。
+30. 版本号改为 2.1.3，versionCode 改为 73，并重新编译交付 release/debug 两个 APK。
