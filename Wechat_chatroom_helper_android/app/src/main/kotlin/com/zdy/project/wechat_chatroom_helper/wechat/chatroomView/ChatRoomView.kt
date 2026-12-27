@@ -152,10 +152,12 @@ class ChatRoomView(private val mContext: Context, mContainer: ViewGroup) : ChatR
         if (swipeBackLayout.mSlideableView == null) {
             val pv = swipeBackLayout.parent as? View
             if (attempt == 0 || attempt == 25) {
-                HookTrace.log("ChatRoomView show: mSlideableView null attempt=$attempt " +
-                        "swipe=${swipeBackLayout.width}x${swipeBackLayout.height} vis=${swipeBackLayout.visibility} " +
-                        "pv=${pv?.width}x${pv?.height} pvClass=${pv?.javaClass?.name} " +
-                        "pvParent=${pv?.parent?.javaClass?.name} pvVisibility=${pv?.visibility}")
+                HookTrace.debug {
+                    "ChatRoomView show: mSlideableView null attempt=$attempt " +
+                            "swipe=${swipeBackLayout.width}x${swipeBackLayout.height} vis=${swipeBackLayout.visibility} " +
+                            "pv=${pv?.width}x${pv?.height} pvClass=${pv?.javaClass?.name} " +
+                            "pvParent=${pv?.parent?.javaClass?.name} pvVisibility=${pv?.visibility}"
+                }
             }
             if (attempt < 25) {
                 swipeBackLayout.requestLayout()
@@ -163,12 +165,14 @@ class ChatRoomView(private val mContext: Context, mContainer: ViewGroup) : ChatR
                 mainView.postDelayed({ tryShow(offest, attempt + 1) }, 120)
                 return
             }
-            HookTrace.log("ChatRoomView show: give up, mSlideableView still null")
+            HookTrace.debug { "ChatRoomView show: give up, mSlideableView still null" }
             return
         }
         if (attempt > 0) {
-            HookTrace.log("ChatRoomView show: mSlideableView ready after attempt=$attempt " +
-                    "swipe=${swipeBackLayout.width}x${swipeBackLayout.height}")
+            HookTrace.debug {
+                "ChatRoomView show: mSlideableView ready after attempt=$attempt " +
+                        "swipe=${swipeBackLayout.width}x${swipeBackLayout.height}"
+            }
         }
 
         mRecyclerView
@@ -177,7 +181,7 @@ class ChatRoomView(private val mContext: Context, mContainer: ViewGroup) : ChatR
                     override fun onGlobalLayout() {
                         mRecyclerView.viewTreeObserver.removeOnGlobalLayoutListener(this)
                         if (swipeBackLayout.mSlideableView == null) {
-                            HookTrace.log("ChatRoomView onGlobalLayout: mSlideableView null")
+                            HookTrace.debug { "ChatRoomView onGlobalLayout: mSlideableView null" }
                         } else {
                             swipeBackLayout.closePane()
                         }

@@ -57,3 +57,10 @@ versionName "2.0.0"
 21. Play 版二级页面适配：复用官方 ConvBoxServiceConversationUI/FmUI，识别 Play 的列表资源 t2t、空状态资源 eri；数据来自 Play 群聊快照；复用官方 p0/r0 菜单并补充 id=5「置顶聊天/取消置顶」，置顶状态读取 m4.K/l4.h2，置顶调用 m4.S，取消置顶调用 m4.V；退出二级页时触发主列表刷新。
 22. 新增类：WechatVariant.kt（WechatVariant/WechatVariantDetector/WechatCidReader）、PlayClassConfig.kt、hook/play/PlayVirtualConversationHook.kt、hook/play/PlayChatRoomActivityHook.kt；国内版原有 Hook 逻辑保持不变。
 23. 已重新编译并交付 release 与 debug 两个 APK。
+
+2026-12-27 追加：第一阶段性能优化与版本号升级（2.1.2 / versionCode 72）
+
+24. 日志分级：HookTrace 增加 isDebug、debug{}（懒加载字符串）、log（仅 debug 输出）和 error（release/debug 都输出）；debug 构建保留完整测试日志，release 构建只输出 Hook 失败、运行异常和崩溃日志，崩溃日志仍同步写入。
+25. 热路径普通日志（主列表注入、群聊通知、单群刷新、整表刷新、二级页刷新、未读统计等）全部改为 debug{} 懒加载，release 构建下不拼接字符串、不调用 XposedBridge.log、不写文件。
+26. 只保留微信主进程 com.tencent.mm 的 Hook：PluginEntry 在读取配置和注册 Hook 前判断 processName，`:appbrand0`、`:appbrand1`、`:tools`、`:push` 等子进程直接跳过；processName 为空时按主进程兜底。
+27. 版本号改为 2.1.2，versionCode 改为 72，并重新编译交付 release/debug 两个 APK。

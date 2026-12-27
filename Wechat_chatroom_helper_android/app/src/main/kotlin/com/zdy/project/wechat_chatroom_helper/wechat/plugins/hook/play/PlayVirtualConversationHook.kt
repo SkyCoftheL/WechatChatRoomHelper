@@ -136,13 +136,13 @@ object PlayVirtualConversationHook {
                             try {
                                 injectVirtualConversation(param)
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG injectVirtualConversation error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG injectVirtualConversation error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookConversationDataSource success")
+            HookTrace.debug { "$TAG hookConversationDataSource success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConversationDataSource failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConversationDataSource failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -209,7 +209,7 @@ object PlayVirtualConversationHook {
             val muted = displayType != null && displayType != 2
             if (unread > 0) {
                 if (muted) mutedUnread += unread else totalUnread += unread
-                HookTrace.log("$TAG unreadGroup user=$username unread=$unread muted=$muted displayType=$displayType")
+                HookTrace.debug { "$TAG unreadGroup user=$username unread=$unread muted=$muted displayType=$displayType" }
             }
             val time = getConversationTime(conv)
             if (time > latestTime) latestTime = time
@@ -221,13 +221,13 @@ object PlayVirtualConversationHook {
                     latestPreviewTime = time
                 }
             } catch (t: Throwable) {
-                HookTrace.log("$TAG build preview error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG build preview error: ${HookTrace.describeThrowable(t)}")
             }
 
             try {
                 snapshot[username] = buildChatInfoModel(item, conv, displayType)
             } catch (t: Throwable) {
-                HookTrace.log("$TAG snapshot item error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG snapshot item error: ${HookTrace.describeThrowable(t)}")
             }
 
             if (template == null) {
@@ -271,13 +271,13 @@ object PlayVirtualConversationHook {
         val callNo = ++injectCallCount
         if (isFirstPage && template != null) {
             if (virtualEntryHidden) {
-                HookTrace.log("$TAG virtual entry hidden, skip main list insert")
+                HookTrace.debug { "$TAG virtual entry hidden, skip main list insert" }
             } else {
                 val virtualItem = createVirtualItem(dataSource, template, totalUnread, latestTime, latestPreview)
                 if (virtualItem != null) {
                     if (isRecyclerPreload) {
                         pendingPreloadEntry = PendingPreloadEntry(templateIndex.coerceIn(0, kept.size), virtualItem)
-                        HookTrace.log("$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread")
+                        HookTrace.debug { "$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread" }
                     } else if (templateIndex in 0..kept.size) {
                         kept.add(templateIndex, virtualItem)
                     }
@@ -288,13 +288,15 @@ object PlayVirtualConversationHook {
         XposedHelpers.setObjectField(result, FIELD_O0_LIST, kept)
 
         if (callNo <= 4 || removedCount == 0) {
-            HookTrace.log("$TAG inject: call=$callNo source=$sourceName raw=${rawList.size} " +
-                    "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
-                    "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread")
+            HookTrace.debug {
+                "$TAG inject: call=$callNo source=$sourceName raw=${rawList.size} " +
+                        "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
+                        "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread"
+            }
         }
         if (callNo <= 2 && snapshot.isNotEmpty()) {
             snapshot.entries.take(3).forEach { (username, model) ->
-                HookTrace.log("$TAG snapshot item: $username | ${model.nickname} | ${model.content.take(80)} | ${model.conversationTime}")
+                HookTrace.debug { "$TAG snapshot item: $username | ${model.nickname} | ${model.content.take(80)} | ${model.conversationTime}" }
             }
         }
     }
@@ -311,10 +313,10 @@ object PlayVirtualConversationHook {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             try {
                                 recyclerAdapter = param.thisObject
-                                HookTrace.log("$TAG recycler adapter captured: ${param.thisObject?.javaClass?.name}")
+                                HookTrace.debug { "$TAG recycler adapter captured: ${param.thisObject?.javaClass?.name}" }
                                 applyPendingPreloadToAdapter(param.thisObject)
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG recycler adapter capture error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG recycler adapter capture error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
@@ -323,14 +325,14 @@ object PlayVirtualConversationHook {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             try {
                                 legacyAdapter = param.thisObject
-                                HookTrace.log("$TAG legacy adapter captured: ${param.thisObject?.javaClass?.name}")
+                                HookTrace.debug { "$TAG legacy adapter captured: ${param.thisObject?.javaClass?.name}" }
                             } catch (_: Throwable) {
                             }
                         }
                     })
-            HookTrace.log("$TAG hookRecyclerAndLegacyAdapters success")
+            HookTrace.debug { "$TAG hookRecyclerAndLegacyAdapters success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookRecyclerAndLegacyAdapters failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookRecyclerAndLegacyAdapters failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -345,16 +347,16 @@ object PlayVirtualConversationHook {
             val mvvmList = findMvvmList(adapter)
             val currentList = findMvvmDisplayList(mvvmList)
             if (currentList == null) {
-                HookTrace.log("$TAG applyPendingPreload: display list not found in ${mvvmList.javaClass.name}")
+                HookTrace.debug { "$TAG applyPendingPreload: display list not found in ${mvvmList.javaClass.name}" }
                 return
             }
             if (containsVirtualItem(currentList)) return
             val idx = pending.index.coerceIn(0, currentList.size)
             @Suppress("UNCHECKED_CAST")
             (currentList as ArrayList<Any>).add(idx, pending.item)
-            HookTrace.log("$TAG applyPendingPreload ok: idx=$idx size=${currentList.size}")
+            HookTrace.debug { "$TAG applyPendingPreload ok: idx=$idx size=${currentList.size}" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG applyPendingPreload failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG applyPendingPreload failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -427,9 +429,9 @@ object PlayVirtualConversationHook {
                         try {
                             XposedHelpers.callMethod(recycler, "U2")
                             done = true
-                            HookTrace.log("$TAG scheduleFullRefresh -> recyclerAdapter.U2(forceResetAllData)")
+                            HookTrace.debug { "$TAG scheduleFullRefresh -> recyclerAdapter.U2(forceResetAllData)" }
                         } catch (t: Throwable) {
-                            HookTrace.log("$TAG recyclerAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
+                            HookTrace.error("$TAG recyclerAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
                         }
                     }
                     val legacy = legacyAdapter
@@ -437,20 +439,20 @@ object PlayVirtualConversationHook {
                         try {
                             XposedHelpers.callMethod(legacy, "U2")
                             done = true
-                            HookTrace.log("$TAG scheduleFullRefresh -> legacyAdapter.U2(forceResetAllData)")
+                            HookTrace.debug { "$TAG scheduleFullRefresh -> legacyAdapter.U2(forceResetAllData)" }
                         } catch (t: Throwable) {
-                            HookTrace.log("$TAG legacyAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
+                            HookTrace.error("$TAG legacyAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
                         }
                     }
                     if (!done) {
-                        HookTrace.log("$TAG scheduleFullRefresh: no refresh target")
+                        HookTrace.error("$TAG scheduleFullRefresh: no refresh target")
                     }
                 }
                 pendingRefresh = runnable
                 mainHandler.postDelayed(runnable, 250)
             }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG scheduleFullRefresh error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG scheduleFullRefresh error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -478,9 +480,9 @@ object PlayVirtualConversationHook {
                             handleConversationNotify(param.thisObject, args[1] as? Int, args[2] as? String, param)
                         }
                     })
-            HookTrace.log("$TAG hookConversationChangeNotify success")
+            HookTrace.debug { "$TAG hookConversationChangeNotify success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConversationChangeNotify failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConversationChangeNotify failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -491,7 +493,7 @@ object PlayVirtualConversationHook {
             if (type != 2 && type != 3 && type != 4 && type != 5) return
             if (isWhiteList(username)) return
 
-            HookTrace.log("$TAG notify: type=$type user=$username source=${dataSource?.javaClass?.name}")
+            HookTrace.debug { "$TAG notify: type=$type user=$username source=${dataSource?.javaClass?.name}" }
             refreshSingleChatRoom(dataSource, username, type)
 
             // 群聊的增量更新不交给官方处理，避免单个群聊又被塞回主列表
@@ -499,7 +501,7 @@ object PlayVirtualConversationHook {
             scheduleFullRefresh()
             PlayChatRoomActivityHook.scheduleRefresh(150L)
         } catch (t: Throwable) {
-            HookTrace.log("$TAG handleConversationNotify error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG handleConversationNotify error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -509,11 +511,11 @@ object PlayVirtualConversationHook {
             val fresh = try {
                 XposedHelpers.callMethod(dataSource, "h", username)
             } catch (t: Throwable) {
-                HookTrace.log("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
                 return
             }
             if (fresh == null) {
-                HookTrace.log("$TAG refreshSingleChatRoom: h($username) null type=$type")
+                HookTrace.debug { "$TAG refreshSingleChatRoom: h($username) null type=$type" }
                 return
             }
             val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
@@ -528,13 +530,15 @@ object PlayVirtualConversationHook {
             }
             if (virtualEntryHidden && (model.unReadCount > previousUnread || model.field_conversationTime > previousTime)) {
                 virtualEntryHidden = false
-                HookTrace.log("$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}")
+                HookTrace.debug { "$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}" }
                 scheduleFullRefresh()
             }
-            HookTrace.log("$TAG refreshSingleChatRoom ok type=$type user=$username " +
-                    "content=${model.content.take(60)} time=${model.conversationTime}")
+            HookTrace.debug {
+                "$TAG refreshSingleChatRoom ok type=$type user=$username " +
+                        "content=${model.content.take(60)} time=${model.conversationTime}"
+            }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -557,21 +561,21 @@ object PlayVirtualConversationHook {
                         if (username != VIRTUAL_USERNAME) return
                         val activity = args[0] as? Activity
                                 ?: (args.getOrNull(1) as? View)?.let { findActivity(it.context) }
-                        HookTrace.log("$TAG virtual conversation clicked")
+                        HookTrace.debug { "$TAG virtual conversation clicked" }
                         param.result = true
                         if (activity != null) {
                             PlayChatRoomActivityHook.launch(activity)
                         } else {
-                            HookTrace.log("$TAG click: activity is null")
+                            HookTrace.error("$TAG click: activity is null")
                         }
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG onConversationClick error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG onConversationClick error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
-            HookTrace.log("$TAG hookConversationClick success")
+            HookTrace.debug { "$TAG hookConversationClick success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConversationClick failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConversationClick failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -601,9 +605,9 @@ object PlayVirtualConversationHook {
                             }
                         }
                     })
-            HookTrace.log("$TAG hookVirtualEntryAvatar success")
+            HookTrace.debug { "$TAG hookVirtualEntryAvatar success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookVirtualEntryAvatar failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookVirtualEntryAvatar failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -624,17 +628,17 @@ object PlayVirtualConversationHook {
                                 val view = param.args.getOrNull(1) as? View ?: return
                                 val talker = getLongPressTalker(view)
                                 if (talker != VIRTUAL_USERNAME) return
-                                HookTrace.log("$TAG main virtual entry long pressed")
+                                HookTrace.debug { "$TAG main virtual entry long pressed" }
                                 param.result = true
                                 showMainVirtualMenu(view)
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG main long press error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG main long press error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookMainLongPressMenu success")
+            HookTrace.debug { "$TAG hookMainLongPressMenu success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookMainLongPressMenu failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookMainLongPressMenu failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -684,7 +688,7 @@ object PlayVirtualConversationHook {
                                 } catch (_: Throwable) {
                                     ""
                                 }
-                                HookTrace.log("$TAG main virtual menu selected id=${item?.itemId} title=$title")
+                                HookTrace.debug { "$TAG main virtual menu selected id=${item?.itemId} title=$title" }
                                 hideVirtualEntry("main menu: $title")
                                 return null
                             }
@@ -697,9 +701,9 @@ object PlayVirtualConversationHook {
                         }
                     })
             XposedHelpers.callMethod(popup, "g", view, 0, 0L, listener, proxy, 0, 0)
-            HookTrace.log("$TAG main virtual menu shown via official popup")
+            HookTrace.debug { "$TAG main virtual menu shown via official popup" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG official main menu failed, fallback AlertDialog: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG official main menu failed, fallback AlertDialog: ${HookTrace.describeThrowable(t)}")
             try {
                 AlertDialog.Builder(activity)
                         .setItems(arrayOf("不显示该聊天", "删除该聊天")) { _, which ->
@@ -707,7 +711,7 @@ object PlayVirtualConversationHook {
                         }
                         .show()
             } catch (t2: Throwable) {
-                HookTrace.log("$TAG fallback AlertDialog failed: ${HookTrace.describeThrowable(t2)}")
+                HookTrace.error("$TAG fallback AlertDialog failed: ${HookTrace.describeThrowable(t2)}")
             }
         }
     }
@@ -715,10 +719,10 @@ object PlayVirtualConversationHook {
     fun hideVirtualEntry(reason: String) {
         try {
             virtualEntryHidden = true
-            HookTrace.log("$TAG hideVirtualEntry: $reason -> main list refresh")
+            HookTrace.debug { "$TAG hideVirtualEntry: $reason -> main list refresh" }
             scheduleFullRefresh()
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hideVirtualEntry error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hideVirtualEntry error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -800,11 +804,11 @@ object PlayVirtualConversationHook {
             runCatching { XposedHelpers.setObjectField(virtual, "n", -1) }
 
             if (injectCallCount <= 3) {
-                HookTrace.log("$TAG virtual item created unread=$totalUnread preview=${summary.toString().take(60)}")
+                HookTrace.debug { "$TAG virtual item created unread=$totalUnread preview=${summary.toString().take(60)}" }
             }
             virtual
         } catch (t: Throwable) {
-            HookTrace.log("$TAG createVirtualItem error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG createVirtualItem error: ${HookTrace.describeThrowable(t)}")
             null
         }
     }
@@ -820,7 +824,7 @@ object PlayVirtualConversationHook {
             val item = buildMethod.invoke(dataSource, conv, null)
             if (item != null && a0Class.isInstance(item)) item else null
         } catch (t: Throwable) {
-            HookTrace.log("$TAG tryBuildItemByOfficial failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG tryBuildItemByOfficial failed: ${HookTrace.describeThrowable(t)}")
             null
         }
     }

@@ -182,7 +182,7 @@ class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : R
                 }?.apply { isAccessible = true }
             } catch (t: Throwable) {
                 try {
-                    HookTrace.log("ChatRoomAdapter, resolve official avatar loader failed: ${HookTrace.describeThrowable(t)}")
+                    HookTrace.debug { "ChatRoomAdapter, resolve official avatar loader failed: ${HookTrace.describeThrowable(t)}" }
                 } catch (_: Throwable) {
                 }
                 null
@@ -200,7 +200,7 @@ class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : R
             } catch (t: Throwable) {
                 if (!avatarLoaderErrorLogged) {
                     avatarLoaderErrorLogged = true
-                    HookTrace.log("ChatRoomAdapter, official avatar load error: ${HookTrace.describeThrowable(t)}")
+                    HookTrace.debug { "ChatRoomAdapter, official avatar load error: ${HookTrace.describeThrowable(t)}" }
                 }
                 false
             }

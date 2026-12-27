@@ -79,7 +79,7 @@ object ChatRoomActivityHook {
         try {
             refreshIfActive()
         } catch (t: Throwable) {
-            HookTrace.log("$TAG refreshRunnable error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG refreshRunnable error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -99,7 +99,7 @@ object ChatRoomActivityHook {
             mainHandler.removeCallbacks(refreshRunnable)
             mainHandler.postDelayed(refreshRunnable, delayMs)
         } catch (t: Throwable) {
-            HookTrace.log("$TAG scheduleRefresh error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG scheduleRefresh error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -112,9 +112,9 @@ object ChatRoomActivityHook {
             intent.setClassName(activity.packageName, ACTIVITY_CLASS)
             intent.putExtra("Contact_User", DEFAULT_CONTACT_USER)
             activity.startActivity(intent)
-            HookTrace.log("$TAG launch $ACTIVITY_CLASS ok")
+            HookTrace.debug { "$TAG launch $ACTIVITY_CLASS ok" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG launch failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG launch failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -132,9 +132,9 @@ object ChatRoomActivityHook {
                 val data = MessageFactory.getSpecChatRoom(true)
                 adapter.data = data
                 adapter.notifyDataSetChanged()
-                HookTrace.log("$TAG refreshIfActive ok size=${data.size}")
+                HookTrace.debug { "$TAG refreshIfActive ok size=${data.size}" }
             } catch (t: Throwable) {
-                HookTrace.log("$TAG refreshIfActive error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG refreshIfActive error: ${HookTrace.describeThrowable(t)}")
             }
         }
     }
@@ -148,7 +148,7 @@ object ChatRoomActivityHook {
                     try {
                         onFragmentReady(param.thisObject)
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG onFragmentReady error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG onFragmentReady error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
@@ -160,7 +160,7 @@ object ChatRoomActivityHook {
                             refreshIfActive()
                         }
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG fragment onResume error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG fragment onResume error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
@@ -173,20 +173,20 @@ object ChatRoomActivityHook {
                             activeRecyclerView = null
                             activeAdapter = null
                             mainHandler.removeCallbacks(refreshRunnable)
-                            HookTrace.log("$TAG active page cleared")
+                            HookTrace.debug { "$TAG active page cleared" }
                             // 二级页面在后台期间可能收到了新消息（LauncherUI 不在前台，主列表刷新被冻结/延迟），
                             // 退出二级页面回到主界面时主动走一次官方整表刷新，确保主列表的未读数/最新预览是最新的
                             VirtualConversationHook.scheduleFullRefresh()
-                            HookTrace.log("$TAG active page cleared -> request main list refresh")
+                            HookTrace.debug { "$TAG active page cleared -> request main list refresh" }
                         }
                     } catch (_: Throwable) {
                     }
                 }
             })
 
-            HookTrace.log("$TAG hookFragment success")
+            HookTrace.debug { "$TAG hookFragment success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookFragment failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookFragment failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -209,13 +209,13 @@ object ChatRoomActivityHook {
                         val fragment = findConvBoxFragment(activity) ?: return
                         onFragmentReady(fragment)
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG activity onResume fallback error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG activity onResume fallback error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
-            HookTrace.log("$TAG hookActivityFallback success")
+            HookTrace.debug { "$TAG hookActivityFallback success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookActivityFallback failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookActivityFallback failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -234,7 +234,7 @@ object ChatRoomActivityHook {
             }
             null
         } catch (t: Throwable) {
-            HookTrace.log("$TAG findConvBoxFragment error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG findConvBoxFragment error: ${HookTrace.describeThrowable(t)}")
             null
         }
     }
@@ -261,7 +261,7 @@ object ChatRoomActivityHook {
         try {
             XposedHelpers.callMethod(fragment, "setMMTitle", VIRTUAL_TITLE)
         } catch (t: Throwable) {
-            HookTrace.log("$TAG setMMTitle error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG setMMTitle error: ${HookTrace.describeThrowable(t)}")
         }
         // 去掉官方在服务号会话盒子上加的那个「更多」菜单（打开的是服务号消息盒子设置，不是群助手需要的）
         try {
@@ -270,11 +270,11 @@ object ChatRoomActivityHook {
         }
 
         val listView = findOfficialListView(activity, root) ?: run {
-            HookTrace.log("$TAG onFragmentReady: official ListView not found")
+            HookTrace.error("$TAG onFragmentReady: official ListView not found")
             return
         }
         val parent = listView.parent as? ViewGroup ?: run {
-            HookTrace.log("$TAG onFragmentReady: ListView parent is not ViewGroup")
+            HookTrace.error("$TAG onFragmentReady: ListView parent is not ViewGroup")
             return
         }
 
@@ -325,7 +325,7 @@ object ChatRoomActivityHook {
         try {
             adapter.data = MessageFactory.getSpecChatRoom(true)
         } catch (t: Throwable) {
-            HookTrace.log("$TAG load data error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG load data error: ${HookTrace.describeThrowable(t)}")
         }
         rv.adapter = adapter
 
@@ -340,8 +340,10 @@ object ChatRoomActivityHook {
         activeFragment = fragment
         activeRecyclerView = rv
         activeAdapter = adapter
-        HookTrace.log("$TAG inject success activity=${activity.javaClass.name} parent=${parent.javaClass.name} " +
-                "index=$insertIndex list=${adapter.data.size} lp=${lp?.javaClass?.simpleName}")
+        HookTrace.debug {
+            "$TAG inject success activity=${activity.javaClass.name} parent=${parent.javaClass.name} " +
+                    "index=$insertIndex list=${adapter.data.size} lp=${lp?.javaClass?.simpleName}"
+        }
     }
 
     private fun findOfficialListView(activity: Activity, root: View): ListView? {
@@ -400,7 +402,7 @@ object ChatRoomActivityHook {
                     XposedHelpers.callStaticMethod(XposedHelpers.findClass("o61.i9", cl), "b"), "s")
             val conversation = XposedHelpers.callMethod(storage, "q", username)
             if (conversation == null) {
-                HookTrace.log("$TAG longPress: conversation not found username=$username")
+                HookTrace.debug { "$TAG longPress: conversation not found username=$username" }
                 return false
             }
             XposedHelpers.setObjectField(fragment, "talker", username)
@@ -444,7 +446,7 @@ object ChatRoomActivityHook {
                                     val invokeArgs: Array<Any?> = if (args == null) emptyArray() else Array(args.size) { args[it] }
                                     method.invoke(r0, *invokeArgs)
                                 } catch (t: Throwable) {
-                                    HookTrace.log("$TAG delegate official menu item error: ${HookTrace.describeThrowable(t)}")
+                                    HookTrace.error("$TAG delegate official menu item error: ${HookTrace.describeThrowable(t)}")
                                     null
                                 }
                             }
@@ -460,10 +462,10 @@ object ChatRoomActivityHook {
             val xDown = try { XposedHelpers.getIntField(fragment, "x_down") } catch (_: Throwable) { 0 }
             val yDown = try { XposedHelpers.getIntField(fragment, "y_down") } catch (_: Throwable) { 0 }
             XposedHelpers.callMethod(popup, "g", anchor, position, 0L, p0, menuSelectedListener, xDown, yDown)
-            HookTrace.log("$TAG longPress official menu shown username=$username pos=$position x=$xDown y=$yDown")
+            HookTrace.debug { "$TAG longPress official menu shown username=$username pos=$position x=$xDown y=$yDown" }
             true
         } catch (t: Throwable) {
-            HookTrace.log("$TAG showOfficialConversationMenu error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG showOfficialConversationMenu error: ${HookTrace.describeThrowable(t)}")
             false
         }
     }
@@ -480,16 +482,16 @@ object ChatRoomActivityHook {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     try {
                         val menu = param.args.getOrNull(0) as? MenuItem
-                        HookTrace.log("$TAG official menu item selected id=${menu?.itemId} title=${menu?.title}")
+                        HookTrace.debug { "$TAG official menu item selected id=${menu?.itemId} title=${menu?.title}" }
                     } catch (_: Throwable) {
                     }
                     scheduleRefresh(200L)
                     VirtualConversationHook.scheduleFullRefresh()
                 }
             })
-            HookTrace.log("$TAG hookConvBoxMenuItem success")
+            HookTrace.debug { "$TAG hookConvBoxMenuItem success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConvBoxMenuItem failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConvBoxMenuItem failed: ${HookTrace.describeThrowable(t)}")
         }
         // 官方菜单里「不显示该聊天」会先弹确认框，真正执行在确认后的 q0.run() 里，
         // 这里补一次刷新，保证操作后置灰/列表立刻更新
@@ -497,14 +499,14 @@ object ChatRoomActivityHook {
             val q0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.q0", RuntimeInfo.classloader)
             XposedHelpers.findAndHookMethod(q0Class, "run", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    HookTrace.log("$TAG official menu confirm run() -> refresh")
+                    HookTrace.debug { "$TAG official menu confirm run() -> refresh" }
                     scheduleRefresh(120L)
                     VirtualConversationHook.scheduleFullRefresh()
                 }
             })
-            HookTrace.log("$TAG hookConvBoxConfirm success")
+            HookTrace.debug { "$TAG hookConvBoxConfirm success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConvBoxConfirm failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConvBoxConfirm failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -524,13 +526,13 @@ object ChatRoomActivityHook {
                             try {
                                 supplementPinMenuItem(param)
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG supplementPinMenuItem error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG supplementPinMenuItem error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookConvBoxMenuSupplement success")
+            HookTrace.debug { "$TAG hookConvBoxMenuSupplement success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConvBoxMenuSupplement failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConvBoxMenuSupplement failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -556,7 +558,7 @@ object ChatRoomActivityHook {
             } catch (_: Throwable) {
                 ""
             }
-            HookTrace.log("$TAG p0 menu item id=${mi.itemId} group=${mi.groupId} title=$title")
+            HookTrace.debug { "$TAG p0 menu item id=${mi.itemId} group=${mi.groupId} title=$title" }
             if (mi.itemId == MENU_ITEM_PIN) continue
             existing.add(Triple(mi.groupId, mi.itemId, title))
         }
@@ -573,7 +575,7 @@ object ChatRoomActivityHook {
         if (!pinAdded) {
             menu.add(pinGroupId, MENU_ITEM_PIN, 0, pinTitle)
         }
-        HookTrace.log("$TAG menu supplemented username=$username pinned=$pinned items=${menu.size()}")
+        HookTrace.debug { "$TAG menu supplemented username=$username pinned=$pinned items=${menu.size()}" }
     }
 
     private fun isConversationPinned(username: String): Boolean {
@@ -602,7 +604,7 @@ object ChatRoomActivityHook {
                     XposedHelpers.callStaticMethod(XposedHelpers.findClass("o61.i9", cl), "b"), "s")
             val conv = XposedHelpers.callMethod(storage, "q", username)
             if (conv == null) {
-                HookTrace.log("$TAG toggleConversationPin: conversation not found username=$username")
+                HookTrace.error("$TAG toggleConversationPin: conversation not found username=$username")
                 return
             }
             val flag = (XposedHelpers.callMethod(conv, "F0") as? Long) ?: 0L
@@ -612,11 +614,11 @@ object ChatRoomActivityHook {
             } else {
                 XposedHelpers.callMethod(storage, "V", username)
             }
-            HookTrace.log("$TAG toggleConversationPin username=$username wasPinned=$wasPinned now=${!wasPinned}")
+            HookTrace.debug { "$TAG toggleConversationPin username=$username wasPinned=$wasPinned now=${!wasPinned}" }
             scheduleRefresh(120L)
             VirtualConversationHook.scheduleFullRefresh()
         } catch (t: Throwable) {
-            HookTrace.log("$TAG toggleConversationPin error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG toggleConversationPin error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -644,7 +646,7 @@ object ChatRoomActivityHook {
                                     val mi = menu.getItem(i) ?: continue
                                     desc.add("${mi.itemId}:${mi.title}")
                                 }
-                                HookTrace.log("$TAG main menu before filter: $desc")
+                                HookTrace.debug { "$TAG main menu before filter: $desc" }
                                 // 去掉第一、第二个菜单项（标为已读/未读、置顶聊天），保留后面的不显示/删除
                                 val removeIds = ArrayList<Int>()
                                 val removeCount = minOf(2, size)
@@ -660,9 +662,9 @@ object ChatRoomActivityHook {
                                     val mi = menu.getItem(i) ?: continue
                                     after.add("${mi.itemId}:${mi.title}")
                                 }
-                                HookTrace.log("$TAG main menu after filter: $after")
+                                HookTrace.debug { "$TAG main menu after filter: $after" }
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG filter main virtual menu error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG filter main virtual menu error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
@@ -679,17 +681,17 @@ object ChatRoomActivityHook {
                                 if (talker != VirtualConversationHook.VIRTUAL_USERNAME) return
                                 val item = param.args.getOrNull(0) as? MenuItem
                                 val title = try { item?.title?.toString() ?: "" } catch (_: Throwable) { "" }
-                                HookTrace.log("$TAG main virtual menu selected id=${item?.itemId} title=$title -> hide entry")
+                                HookTrace.debug { "$TAG main virtual menu selected id=${item?.itemId} title=$title -> hide entry" }
                                 param.result = null
                                 VirtualConversationHook.hideVirtualEntry("main menu: $title")
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG main virtual menu selected error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG main virtual menu selected error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookMainConversationLongPressMenu success")
+            HookTrace.debug { "$TAG hookMainConversationLongPressMenu success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookMainConversationLongPressMenu failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookMainConversationLongPressMenu failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -763,9 +765,9 @@ object ChatRoomActivityHook {
             bundle.putInt("Main_UnreadCount", chatInfoModel.unReadCount)
             bundle.putInt("chat_from_scene", 0)
             XposedHelpers.callMethod(activity, "startChatting", username, bundle, true)
-            HookTrace.log("$TAG startChatting username=$username")
+            HookTrace.debug { "$TAG startChatting username=$username" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG openConversation error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG openConversation error: ${HookTrace.describeThrowable(t)}")
         }
     }
 }

@@ -82,7 +82,7 @@ class PluginEntry : IXposedHookLoadPackage {
                 WechatJsonUtils.init(null)
                 AppSaveInfo.getCidInfo()
             } catch (t: Throwable) {
-                HookTrace.log("PluginEntry readCidFromConfig error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("PluginEntry readCidFromConfig error: ${HookTrace.describeThrowable(t)}")
                 -1
             }
         }
@@ -91,20 +91,27 @@ class PluginEntry : IXposedHookLoadPackage {
     override fun handleLoadPackage(param: XC_LoadPackage.LoadPackageParam) {
 
         if (param.packageName != "com.tencent.mm") return
-        /**
-         * 验证微信数据环境
-         */
+
         val processName = try {
             param.processName
         } catch (t: Throwable) {
             ""
         }
+        // 群助手只涉及主界面进程，appbrand/tools/push 等子进程不再加载 Hook。
+        // 某些 ROM 上 processName 可能取不到，空值按主进程继续，避免误跳过。
+        if (processName.isNotEmpty() && processName != param.packageName) return
+
+        /**
+         * 验证微信数据环境
+         */
         val loadClassLoader = param.classLoader
         loadPackageClassLoader = loadClassLoader
         val configCid = readCidFromConfig()
         val detectedVariant = WechatVariantDetector.detectByClassLoader(loadClassLoader)
-        HookTrace.log("handleLoadPackage process=$processName classLoader=$loadClassLoader " +
-                "configCid=$configCid detectedVariant=$detectedVariant")
+        HookTrace.debug {
+            "handleLoadPackage process=$processName classLoader=$loadClassLoader " +
+                    "configCid=$configCid detectedVariant=$detectedVariant"
+        }
 
         // 路径一（原逻辑）：Tinker 会把 Application 的 classLoader 换成打完补丁的 loader，
         // 所以在 TinkerApplication.attachBaseContext 之后拿 application.classLoader 再注册 hook
@@ -112,9 +119,9 @@ class PluginEntry : IXposedHookLoadPackage {
         try {
             findHookTinkerClassLoader(loadClassLoader)
             tinkerHooked = true
-            HookTrace.log("hook TinkerApplication.attachBaseContext success")
+            HookTrace.debug { "hook TinkerApplication.attachBaseContext success" }
         } catch (t: Throwable) {
-            HookTrace.log("hook TinkerApplication failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("hook TinkerApplication failed: ${HookTrace.describeThrowable(t)}")
         }
 
         if (!tinkerHooked) {
@@ -126,7 +133,7 @@ class PluginEntry : IXposedHookLoadPackage {
                 try {
                     Thread.sleep(3000)
                     if (!executed.get()) {
-                        HookTrace.log("Tinker attachBaseContext not fired in 3s, fallback to LoadPackageParam.classLoader")
+                        HookTrace.debug { "Tinker attachBaseContext not fired in 3s, fallback to LoadPackageParam.classLoader" }
                         tryExecuteWithClassLoader("fallback.LoadPackageParam.classLoader", loadClassLoader)
                     }
                 } catch (_: Throwable) {
@@ -140,18 +147,20 @@ class PluginEntry : IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(tinkerApplicationClass, "attachBaseContext", Context::class.java,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        HookTrace.log("PluginEntry, TinkerApplication.attachBaseContext, app=${param.thisObject}")
+                        HookTrace.debug { "PluginEntry, TinkerApplication.attachBaseContext, app=${param.thisObject}" }
                         try {
                             val application = param.thisObject as Application
                             val tinkerClassLoader = application.classLoader
                             val tinkerCid = readCidFromConfig()
                             val tinkerVariant = WechatVariantDetector.resolve(tinkerClassLoader, tinkerCid)
-                            HookTrace.log("PluginEntry, tinkerClassLoader=$tinkerClassLoader " +
-                                    "cid=$tinkerCid variant=$tinkerVariant " +
-                                    "canLoadKeyClasses=${canLoadKeyClasses(tinkerClassLoader, tinkerVariant)}")
+                            HookTrace.debug {
+                                "PluginEntry, tinkerClassLoader=$tinkerClassLoader " +
+                                        "cid=$tinkerCid variant=$tinkerVariant " +
+                                        "canLoadKeyClasses=${canLoadKeyClasses(tinkerClassLoader, tinkerVariant)}"
+                            }
                             setClassloaderAndExecuteHook(tinkerClassLoader, "Tinker")
                         } catch (t: Throwable) {
-                            HookTrace.log("Tinker attachBaseContext hook error: ${HookTrace.describeThrowable(t)}")
+                            HookTrace.error("Tinker attachBaseContext hook error: ${HookTrace.describeThrowable(t)}")
                         }
                     }
                 })
@@ -175,7 +184,7 @@ class PluginEntry : IXposedHookLoadPackage {
             if (backup != null && backup !== target) {
                 val backupVariant = WechatVariantDetector.resolve(backup, cid)
                 if (backupVariant != WechatVariant.UNKNOWN && canLoadKeyClasses(backup, backupVariant)) {
-                    HookTrace.log("$source classLoader 不可用，回退到 LoadPackageParam.classLoader variant=$backupVariant")
+                    HookTrace.debug { "$source classLoader 不可用，回退到 LoadPackageParam.classLoader variant=$backupVariant" }
                     target = backup
                     variant = backupVariant
                     canLoad = true
@@ -184,22 +193,24 @@ class PluginEntry : IXposedHookLoadPackage {
         }
 
         if (variant == WechatVariant.UNKNOWN || !canLoad) {
-            HookTrace.log("PluginEntry, setClassloaderAndExecuteHook skip source=$source " +
+            HookTrace.error("PluginEntry, setClassloaderAndExecuteHook skip source=$source " +
                     "cid=$cid variant=$variant loader=$target " +
                     "cn=${WechatVariantDetector.canLoadCn(target)} play=${WechatVariantDetector.canLoadPlay(target)}")
             return
         }
         if (!executed.compareAndSet(false, true)) return
 
-        HookTrace.log("PluginEntry, setClassloaderAndExecuteHook source=$source loader=$target " +
-                "cid=$cid variant=$variant")
+        HookTrace.debug {
+            "PluginEntry, setClassloaderAndExecuteHook source=$source loader=$target " +
+                    "cid=$cid variant=$variant"
+        }
         RuntimeInfo.classloader = target
         RuntimeInfo.variant = variant
         // 配置文件缺失、为空或者格式不对都不能影响后续 hook 注册
         try {
             getConfigInfo()
         } catch (t: Throwable) {
-            HookTrace.log("PluginEntry, getConfigInfo failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("PluginEntry, getConfigInfo failed: ${HookTrace.describeThrowable(t)}")
             t.printStackTrace()
         }
         hookList(variant)
@@ -257,7 +268,7 @@ class PluginEntry : IXposedHookLoadPackage {
                 executeHookSafely("PlayChatRoomActivityHook") { PlayChatRoomActivityHook.executeHook() }
             }
             WechatVariant.UNKNOWN -> {
-                HookTrace.log("PluginEntry, hookList skipped: variant UNKNOWN")
+                HookTrace.error("PluginEntry, hookList skipped: variant UNKNOWN")
             }
         }
         HookTrace.installCrashLogger()
@@ -269,10 +280,10 @@ class PluginEntry : IXposedHookLoadPackage {
     private inline fun executeHookSafely(name: String, block: () -> Unit) {
         try {
             block()
-            HookTrace.log("PluginEntry, $name hook success")
+            HookTrace.debug { "PluginEntry, $name hook success" }
         } catch (t: Throwable) {
             XposedBridge.log("PluginEntry, $name hook failed: $t")
-            HookTrace.log("PluginEntry, $name hook failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("PluginEntry, $name hook failed: ${HookTrace.describeThrowable(t)}")
             t.printStackTrace()
         }
     }
@@ -282,7 +293,7 @@ class PluginEntry : IXposedHookLoadPackage {
         XposedBridge.hookAllConstructors(tinkerClassLoaderClass,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        HookTrace.log("PluginEntry, `findHookTinkerClassLoader`, constructor = ${param.thisObject}")
+                        HookTrace.debug { "PluginEntry, `findHookTinkerClassLoader`, constructor = ${param.thisObject}" }
                         setClassloaderAndExecuteHook(param.thisObject::class.java.classLoader, "TinkerClassLoader")
                     }
                 })

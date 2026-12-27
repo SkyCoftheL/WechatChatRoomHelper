@@ -42,7 +42,7 @@ object MainLauncherUI {
                 try {
                     val activity = param.thisObject as? Activity ?: return
                     if (activity.javaClass.name != WXObject.MainUI.C.LauncherUI) return
-                    HookTrace.log("MainLauncherUI, onCreate")
+                    HookTrace.debug { "MainLauncherUI, onCreate" }
                     // 微信启动后可能换过自己的 handler，这里再装一次
                     HookTrace.installCrashLogger()
 
@@ -51,9 +51,9 @@ object MainLauncherUI {
                     // 群助手二级页面已改为独立 Activity（微信官方 ConvBoxServiceConversationUI），
                     // 不再把模块 View 挂到 LauncherUI 层级上盖住主页，也不再创建覆盖层 Presenter。
                     RuntimeInfo.chatRoomViewPresenter = null
-                    HookTrace.log("MainLauncherUI, overlay mount disabled, chat room list uses ConvBox Activity")
+                    HookTrace.debug { "MainLauncherUI, overlay mount disabled, chat room list uses ConvBox Activity" }
                 } catch (t: Throwable) {
-                    HookTrace.log("MainLauncherUI, onCreate hook error: ${HookTrace.describeThrowable(t)}")
+                    HookTrace.error("MainLauncherUI, onCreate hook error: ${HookTrace.describeThrowable(t)}")
                 }
             }
         })
@@ -143,20 +143,20 @@ object MainLauncherUI {
                 if (fitSystemView !== lastFitSystemView) {
                     detectAttempt = 0
                     lastFitSystemView = fitSystemView
-                    HookTrace.log("MainLauncherUI, fitSystemView found: ${fitSystemView.javaClass.name} childCount=${fitSystemView.childCount}")
+                    HookTrace.debug { "MainLauncherUI, fitSystemView found: ${fitSystemView.javaClass.name} childCount=${fitSystemView.childCount}" }
                 }
                 addHelperViewToFitSystemView(fitSystemView)
             } else {
                 detectAttempt++
                 if (detectAttempt == 1 || detectAttempt % 25 == 0) {
-                    HookTrace.log("MainLauncherUI, fitSystemView not found yet, attempt=$detectAttempt")
+                    HookTrace.debug { "MainLauncherUI, fitSystemView not found yet, attempt=$detectAttempt" }
                 }
                 Handler(launcherUI.mainLooper).postDelayed({
                     handleDetectFitWindowView(activity)
                 }, 200)
             }
         } catch (t: Throwable) {
-            HookTrace.log("MainLauncherUI, handleDetectFitWindowView error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("MainLauncherUI, handleDetectFitWindowView error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -205,7 +205,7 @@ object MainLauncherUI {
                     sb.append("\n[child ").append(index).append("]\n")
                     dumpViewTree(fitSystemWindowLayoutView.getChildAt(index), 0, 3, sb)
                 }
-                HookTrace.log("MainLauncherUI, fitSystemView dump (attach=${point?.how}@${point?.parent?.javaClass?.name}:${point?.index}):$sb")
+                HookTrace.debug { "MainLauncherUI, fitSystemView dump (attach=${point?.how}@${point?.parent?.javaClass?.name}:${point?.index}):$sb" }
             }
 
             if (point == null) {
@@ -216,7 +216,7 @@ object MainLauncherUI {
                     }, 200)
                     return
                 }
-                HookTrace.log("MainLauncherUI, attach point not found after $attachAttempt attempts, fallback append top")
+                HookTrace.debug { "MainLauncherUI, attach point not found after $attachAttempt attempts, fallback append top" }
                 val c = container ?: AbsoluteLayout(launcherUI).also { container = it }
                 if (c.parent == null) {
                     fitSystemWindowLayoutView.addView(c, FrameLayout.LayoutParams(
@@ -236,14 +236,16 @@ object MainLauncherUI {
                 point.parent.addView(containerView, minOf(point.index, point.parent.childCount), params)
                 if (!attachLogged) {
                     attachLogged = true
-                    HookTrace.log("MainLauncherUI, container attached: how=${point.how} parent=${point.parent.javaClass.name} " +
-                            "index=${point.parent.indexOfChild(containerView)} childCount=${point.parent.childCount}")
+                    HookTrace.debug {
+                        "MainLauncherUI, container attached: how=${point.how} parent=${point.parent.javaClass.name} " +
+                                "index=${point.parent.indexOfChild(containerView)} childCount=${point.parent.childCount}"
+                    }
                 }
             }
 
             onFitSystemWindowLayoutViewReady(fitSystemWindowLayoutView)
         } catch (t: Throwable) {
-            HookTrace.log("MainLauncherUI, addHelperViewToFitSystemView error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("MainLauncherUI, addHelperViewToFitSystemView error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -344,9 +346,9 @@ object MainLauncherUI {
             presenterView.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             containerView.addView(presenterView)
-            HookTrace.log("MainLauncherUI, presenterView attached to container ${containerView.javaClass.name}")
+            HookTrace.debug { "MainLauncherUI, presenterView attached to container ${containerView.javaClass.name}" }
         } catch (t: Throwable) {
-            HookTrace.log("MainLauncherUI, onFitSystemWindowLayoutViewReady error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("MainLauncherUI, onFitSystemWindowLayoutViewReady error: ${HookTrace.describeThrowable(t)}")
         }
     }
 

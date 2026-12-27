@@ -2,6 +2,7 @@ package com.zdy.project.wechat_chatroom_helper.wechat.plugins
 
 import android.os.Environment
 import android.util.Log
+import com.zdy.project.wechat_chatroom_helper.BuildConfig
 import de.robv.android.xposed.XposedBridge
 import java.io.File
 import java.text.SimpleDateFormat
@@ -21,6 +22,13 @@ object HookTrace {
     private const val TAG = "WCRH"
     private const val MAX_LOG_SIZE = 256 * 1024L
 
+    /**
+     * release 构建只记录 Hook 失败/运行异常和崩溃日志；debug 构建保留完整日志。
+     * 热路径上的普通日志统一走 debug { ... }，release 下连字符串都不会拼接。
+     */
+    @JvmField
+    val isDebug: Boolean = BuildConfig.BUILD_TYPE == "debug"
+
     @Volatile
     private var logFile: File? = null
 
@@ -29,7 +37,23 @@ object HookTrace {
 
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
 
+    inline fun debug(message: () -> String) {
+        if (!isDebug) return
+        log(message())
+    }
+
+    /** 普通运行日志：仅 debug 构建输出。 */
     fun log(message: String) {
+        if (!isDebug) return
+        emit(message)
+    }
+
+    /** 异常/失败日志：release 与 debug 构建都输出。 */
+    fun error(message: String) {
+        emit(message)
+    }
+
+    private fun emit(message: String) {
         val line = "$TAG: $message"
         try {
             XposedBridge.log(line)
@@ -116,7 +140,7 @@ object HookTrace {
         override fun uncaughtException(t: Thread, e: Throwable) {
             try {
                 val stack = Log.getStackTraceString(e)
-                HookTrace.log("CRASH uncaught thread=${t.name}:\n$stack")
+                HookTrace.error("CRASH uncaught thread=${t.name}:\n$stack")
             } catch (_: Throwable) {
             }
             try {

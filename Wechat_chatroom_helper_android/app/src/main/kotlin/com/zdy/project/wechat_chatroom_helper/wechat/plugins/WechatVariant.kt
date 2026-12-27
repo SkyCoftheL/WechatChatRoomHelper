@@ -109,7 +109,7 @@ object WechatVariantDetector {
             if (detected == WechatVariant.UNKNOWN || detected == byCid) {
                 return byCid
             }
-            HookTrace.log("WechatVariantDetector: cid=$cid 指向 $byCid，但当前 classLoader 关键类匹配 $detected，按实际类探测执行")
+            HookTrace.debug { "WechatVariantDetector: cid=$cid 指向 $byCid，但当前 classLoader 关键类匹配 $detected，按实际类探测执行" }
             return detected
         }
         return detected

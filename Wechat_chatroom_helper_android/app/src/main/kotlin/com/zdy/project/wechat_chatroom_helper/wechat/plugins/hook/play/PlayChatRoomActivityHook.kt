@@ -61,7 +61,7 @@ object PlayChatRoomActivityHook {
         try {
             refreshIfActive()
         } catch (t: Throwable) {
-            HookTrace.log("$TAG refreshRunnable error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG refreshRunnable error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -77,7 +77,7 @@ object PlayChatRoomActivityHook {
             mainHandler.removeCallbacks(refreshRunnable)
             mainHandler.postDelayed(refreshRunnable, delayMs)
         } catch (t: Throwable) {
-            HookTrace.log("$TAG scheduleRefresh error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG scheduleRefresh error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -87,9 +87,9 @@ object PlayChatRoomActivityHook {
             intent.setClassName(activity.packageName, ACTIVITY_CLASS)
             intent.putExtra("Contact_User", DEFAULT_CONTACT_USER)
             activity.startActivity(intent)
-            HookTrace.log("$TAG launch $ACTIVITY_CLASS ok")
+            HookTrace.debug { "$TAG launch $ACTIVITY_CLASS ok" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG launch failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG launch failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -103,9 +103,9 @@ object PlayChatRoomActivityHook {
                 val data = PlayVirtualConversationHook.getChatRoomListSnapshot()
                 adapter.data = data
                 adapter.notifyDataSetChanged()
-                HookTrace.log("$TAG refreshIfActive ok size=${data.size}")
+                HookTrace.debug { "$TAG refreshIfActive ok size=${data.size}" }
             } catch (t: Throwable) {
-                HookTrace.log("$TAG refreshIfActive error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG refreshIfActive error: ${HookTrace.describeThrowable(t)}")
             }
         }
     }
@@ -119,7 +119,7 @@ object PlayChatRoomActivityHook {
                     try {
                         onFragmentReady(param.thisObject)
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG onFragmentReady error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG onFragmentReady error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
@@ -131,7 +131,7 @@ object PlayChatRoomActivityHook {
                             refreshIfActive()
                         }
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG fragment onResume error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG fragment onResume error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
@@ -144,7 +144,7 @@ object PlayChatRoomActivityHook {
                             activeRecyclerView = null
                             activeAdapter = null
                             mainHandler.removeCallbacks(refreshRunnable)
-                            HookTrace.log("$TAG active page cleared -> request main list refresh")
+                            HookTrace.debug { "$TAG active page cleared -> request main list refresh" }
                             PlayVirtualConversationHook.scheduleFullRefresh()
                         }
                     } catch (_: Throwable) {
@@ -152,9 +152,9 @@ object PlayChatRoomActivityHook {
                 }
             })
 
-            HookTrace.log("$TAG hookFragment success")
+            HookTrace.debug { "$TAG hookFragment success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookFragment failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookFragment failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -172,13 +172,13 @@ object PlayChatRoomActivityHook {
                         val fragment = findConvBoxFragment(activity) ?: return
                         onFragmentReady(fragment)
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG activity onResume fallback error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG activity onResume fallback error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
-            HookTrace.log("$TAG hookActivityFallback success")
+            HookTrace.debug { "$TAG hookActivityFallback success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookActivityFallback failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookActivityFallback failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -197,7 +197,7 @@ object PlayChatRoomActivityHook {
             }
             null
         } catch (t: Throwable) {
-            HookTrace.log("$TAG findConvBoxFragment error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG findConvBoxFragment error: ${HookTrace.describeThrowable(t)}")
             null
         }
     }
@@ -222,7 +222,7 @@ object PlayChatRoomActivityHook {
         try {
             XposedHelpers.callMethod(fragment, "setMMTitle", VIRTUAL_TITLE)
         } catch (t: Throwable) {
-            HookTrace.log("$TAG setMMTitle error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG setMMTitle error: ${HookTrace.describeThrowable(t)}")
         }
         try {
             XposedHelpers.callMethod(fragment, "removeOptionMenu", 0)
@@ -230,11 +230,11 @@ object PlayChatRoomActivityHook {
         }
 
         val listView = findOfficialListView(activity, root) ?: run {
-            HookTrace.log("$TAG onFragmentReady: official ListView not found")
+            HookTrace.error("$TAG onFragmentReady: official ListView not found")
             return
         }
         val parent = listView.parent as? ViewGroup ?: run {
-            HookTrace.log("$TAG onFragmentReady: ListView parent is not ViewGroup")
+            HookTrace.error("$TAG onFragmentReady: ListView parent is not ViewGroup")
             return
         }
 
@@ -281,7 +281,7 @@ object PlayChatRoomActivityHook {
         try {
             adapter.data = PlayVirtualConversationHook.getChatRoomListSnapshot()
         } catch (t: Throwable) {
-            HookTrace.log("$TAG load data error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG load data error: ${HookTrace.describeThrowable(t)}")
         }
         rv.adapter = adapter
 
@@ -296,8 +296,10 @@ object PlayChatRoomActivityHook {
         activeFragment = fragment
         activeRecyclerView = rv
         activeAdapter = adapter
-        HookTrace.log("$TAG inject success activity=${activity.javaClass.name} parent=${parent.javaClass.name} " +
-                "index=$insertIndex list=${adapter.data.size} lp=${lp?.javaClass?.simpleName}")
+        HookTrace.debug {
+            "$TAG inject success activity=${activity.javaClass.name} parent=${parent.javaClass.name} " +
+                    "index=$insertIndex list=${adapter.data.size} lp=${lp?.javaClass?.simpleName}"
+        }
     }
 
     private fun findOfficialListView(activity: Activity, root: View): ListView? {
@@ -351,7 +353,7 @@ object PlayChatRoomActivityHook {
                     XposedHelpers.callStaticMethod(XposedHelpers.findClass("c61.h9", cl), "b"), "s")
             val conversation = XposedHelpers.callMethod(storage, "p", username)
             if (conversation == null) {
-                HookTrace.log("$TAG longPress: conversation not found username=$username")
+                HookTrace.debug { "$TAG longPress: conversation not found username=$username" }
                 return false
             }
             XposedHelpers.setObjectField(fragment, "talker", username)
@@ -392,7 +394,7 @@ object PlayChatRoomActivityHook {
                                     val invokeArgs: Array<Any?> = if (args == null) emptyArray() else Array(args.size) { args[it] }
                                     method.invoke(r0, *invokeArgs)
                                 } catch (t: Throwable) {
-                                    HookTrace.log("$TAG delegate official menu item error: ${HookTrace.describeThrowable(t)}")
+                                    HookTrace.error("$TAG delegate official menu item error: ${HookTrace.describeThrowable(t)}")
                                     null
                                 }
                             }
@@ -408,10 +410,10 @@ object PlayChatRoomActivityHook {
             val xDown = try { XposedHelpers.getIntField(fragment, "x_down") } catch (_: Throwable) { 0 }
             val yDown = try { XposedHelpers.getIntField(fragment, "y_down") } catch (_: Throwable) { 0 }
             XposedHelpers.callMethod(popup, "g", anchor, position, 0L, p0, menuSelectedListener, xDown, yDown)
-            HookTrace.log("$TAG longPress official menu shown username=$username pos=$position x=$xDown y=$yDown")
+            HookTrace.debug { "$TAG longPress official menu shown username=$username pos=$position x=$xDown y=$yDown" }
             true
         } catch (t: Throwable) {
-            HookTrace.log("$TAG showOfficialConversationMenu error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG showOfficialConversationMenu error: ${HookTrace.describeThrowable(t)}")
             false
         }
     }
@@ -424,29 +426,29 @@ object PlayChatRoomActivityHook {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     try {
                         val menu = param.args.getOrNull(0) as? MenuItem
-                        HookTrace.log("$TAG official menu item selected id=${menu?.itemId} title=${menu?.title}")
+                        HookTrace.debug { "$TAG official menu item selected id=${menu?.itemId} title=${menu?.title}" }
                     } catch (_: Throwable) {
                     }
                     scheduleRefresh(200L)
                     PlayVirtualConversationHook.scheduleFullRefresh()
                 }
             })
-            HookTrace.log("$TAG hookConvBoxMenuItem success")
+            HookTrace.debug { "$TAG hookConvBoxMenuItem success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConvBoxMenuItem failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConvBoxMenuItem failed: ${HookTrace.describeThrowable(t)}")
         }
         try {
             val q0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.q0", RuntimeInfo.classloader)
             XposedHelpers.findAndHookMethod(q0Class, "run", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    HookTrace.log("$TAG official menu confirm run() -> refresh")
+                    HookTrace.debug { "$TAG official menu confirm run() -> refresh" }
                     scheduleRefresh(120L)
                     PlayVirtualConversationHook.scheduleFullRefresh()
                 }
             })
-            HookTrace.log("$TAG hookConvBoxConfirm success")
+            HookTrace.debug { "$TAG hookConvBoxConfirm success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConvBoxConfirm failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConvBoxConfirm failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -461,13 +463,13 @@ object PlayChatRoomActivityHook {
                             try {
                                 supplementPinMenuItem(param)
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG supplementPinMenuItem error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG supplementPinMenuItem error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookConvBoxMenuSupplement success")
+            HookTrace.debug { "$TAG hookConvBoxMenuSupplement success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConvBoxMenuSupplement failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConvBoxMenuSupplement failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -492,7 +494,7 @@ object PlayChatRoomActivityHook {
             } catch (_: Throwable) {
                 ""
             }
-            HookTrace.log("$TAG p0 menu item id=${mi.itemId} group=${mi.groupId} title=$title")
+            HookTrace.debug { "$TAG p0 menu item id=${mi.itemId} group=${mi.groupId} title=$title" }
             if (mi.itemId == MENU_ITEM_PIN) continue
             existing.add(Triple(mi.groupId, mi.itemId, title))
         }
@@ -509,7 +511,7 @@ object PlayChatRoomActivityHook {
         if (!pinAdded) {
             menu.add(pinGroupId, MENU_ITEM_PIN, 0, pinTitle)
         }
-        HookTrace.log("$TAG menu supplemented username=$username pinned=$pinned items=${menu.size()}")
+        HookTrace.debug { "$TAG menu supplemented username=$username pinned=$pinned items=${menu.size()}" }
     }
 
     private fun isConversationPinned(username: String): Boolean {
@@ -543,7 +545,7 @@ object PlayChatRoomActivityHook {
                     XposedHelpers.callStaticMethod(XposedHelpers.findClass("c61.h9", cl), "b"), "s")
             val conv = XposedHelpers.callMethod(storage, "p", username)
             if (conv == null) {
-                HookTrace.log("$TAG toggleConversationPin: conversation not found username=$username")
+                HookTrace.error("$TAG toggleConversationPin: conversation not found username=$username")
                 return
             }
             val wasPinned = isConversationPinned(username)
@@ -552,11 +554,11 @@ object PlayChatRoomActivityHook {
             } else {
                 XposedHelpers.callMethod(storage, "S", username)
             }
-            HookTrace.log("$TAG toggleConversationPin username=$username wasPinned=$wasPinned now=${!wasPinned}")
+            HookTrace.debug { "$TAG toggleConversationPin username=$username wasPinned=$wasPinned now=${!wasPinned}" }
             scheduleRefresh(120L)
             PlayVirtualConversationHook.scheduleFullRefresh()
         } catch (t: Throwable) {
-            HookTrace.log("$TAG toggleConversationPin error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG toggleConversationPin error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -579,9 +581,9 @@ object PlayChatRoomActivityHook {
             bundle.putInt("Main_UnreadCount", chatInfoModel.unReadCount)
             bundle.putInt("chat_from_scene", 0)
             XposedHelpers.callMethod(activity, "startChatting", username, bundle, true)
-            HookTrace.log("$TAG startChatting username=$username")
+            HookTrace.debug { "$TAG startChatting username=$username" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG openConversation error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG openConversation error: ${HookTrace.describeThrowable(t)}")
         }
     }
 }

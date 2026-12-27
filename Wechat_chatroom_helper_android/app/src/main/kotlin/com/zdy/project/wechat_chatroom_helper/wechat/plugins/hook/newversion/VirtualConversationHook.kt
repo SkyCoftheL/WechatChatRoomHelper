@@ -195,9 +195,9 @@ object VirtualConversationHook {
                             }
                         }
                     })
-            HookTrace.log("$TAG hookVirtualEntryAvatar success")
+            HookTrace.debug { "$TAG hookVirtualEntryAvatar success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookVirtualEntryAvatar failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookVirtualEntryAvatar failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -235,18 +235,18 @@ object VirtualConversationHook {
                                         } catch (_: Throwable) {
                                             null
                                         }
-                                        HookTrace.log("$TAG ob.a invalid resId=$resId -> -1 text=$text")
+                                        HookTrace.debug { "$TAG ob.a invalid resId=$resId -> -1 text=$text" }
                                     }
                                     param.args[2] = -1
                                 }
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG ob.a guard error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG ob.a guard error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookConversationItemDrawableGuard success")
+            HookTrace.debug { "$TAG hookConversationItemDrawableGuard success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConversationItemDrawableGuard failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConversationItemDrawableGuard failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -263,7 +263,7 @@ object VirtualConversationHook {
             // forceResetAllData
             XposedBridge.hookAllMethods(eu5xClass, "U2", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    HookTrace.log("$TAG adapter U2 forceResetAllData called")
+                    HookTrace.debug { "$TAG adapter U2 forceResetAllData called" }
                 }
             })
 
@@ -277,9 +277,9 @@ object VirtualConversationHook {
                         val s1 = param.args.getOrNull(0) ?: return
                         val latest = XposedHelpers.getObjectField(s1, "a") as? List<*> ?: emptyList<Any>()
                         val diff = XposedHelpers.getObjectField(s1, "c") as? List<*> ?: emptyList<Any>()
-                        HookTrace.log("$TAG adapter o(s1) enter#$n latest=${latest.size} diffActions=${diff.size}")
+                        HookTrace.debug { "$TAG adapter o(s1) enter#$n latest=${latest.size} diffActions=${diff.size}" }
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG adapter o(s1) before inspect error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG adapter o(s1) before inspect error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
 
@@ -300,9 +300,9 @@ object VirtualConversationHook {
                             val username = XposedHelpers.callMethod(conv, "e1") as? String
                             if (username == VIRTUAL_USERNAME) virtualCount++
                         }
-                        HookTrace.log("$TAG adapter o(s1) exit#$n latest=${latest.size} virtualCount=$virtualCount")
+                        HookTrace.debug { "$TAG adapter o(s1) exit#$n latest=${latest.size} virtualCount=$virtualCount" }
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG adapter o(s1) after inspect error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG adapter o(s1) after inspect error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
@@ -319,16 +319,16 @@ object VirtualConversationHook {
                                 val map = XposedHelpers.getObjectField(param.thisObject, "S") as? Map<*, *> ?: return
                                 val prev = map[username] as? Int
                                 if (prev != null && prev != index) {
-                                    HookTrace.log("$TAG adapter T0 duplicate username=$username prev=$prev new=$index")
+                                    HookTrace.debug { "$TAG adapter T0 duplicate username=$username prev=$prev new=$index" }
                                 }
                             } catch (_: Throwable) {
                             }
                         }
                     })
 
-            HookTrace.log("$TAG hookAdapterDiagnostics success")
+            HookTrace.debug { "$TAG hookAdapterDiagnostics success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookAdapterDiagnostics failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookAdapterDiagnostics failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -346,13 +346,13 @@ object VirtualConversationHook {
                             try {
                                 injectVirtualConversation(param)
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG injectVirtualConversation error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG injectVirtualConversation error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookConversationDataSource success")
+            HookTrace.debug { "$TAG hookConversationDataSource success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConversationDataSource failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConversationDataSource failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -379,7 +379,7 @@ object VirtualConversationHook {
                                 if (type != 2 && type != 3 && type != 4 && type != 5) return
                                 if (isWhiteList(username)) return
 
-                                HookTrace.log("$TAG z.m notify: type=$type user=$username")
+                                HookTrace.debug { "$TAG z.m notify: type=$type user=$username" }
 
                                 // 用官方 zt5.e.h(username) 实时取这条群会话最新的官方 a0（含格式化好的最新摘要/时间），
                                 // 先把群聊快照更新掉，二级页面刷新时才能拿到最新预览，而不是等主列表重载
@@ -391,13 +391,13 @@ object VirtualConversationHook {
                                 // 二级页面（群助手）正开着的话也尽快刷新最新消息预览
                                 ChatRoomActivityHook.scheduleRefresh(150L)
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG onZConversationChange error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG onZConversationChange error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookConversationChangeNotify success")
+            HookTrace.debug { "$TAG hookConversationChangeNotify success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConversationChangeNotify failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConversationChangeNotify failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -416,7 +416,7 @@ object VirtualConversationHook {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     try {
                         recyclerAdapter = param.thisObject
-                        HookTrace.log("$TAG recycler adapter captured: ${param.thisObject?.javaClass?.name}")
+                        HookTrace.debug { "$TAG recycler adapter captured: ${param.thisObject?.javaClass?.name}" }
                         applyPendingPreloadToAdapter(param.thisObject)
                     } catch (_: Throwable) {
                     }
@@ -434,7 +434,7 @@ object VirtualConversationHook {
                         if (type != 2 && type != 3 && type != 4 && type != 5) return
                         if (isWhiteList(username)) return
 
-                        HookTrace.log("$TAG eu5.m.m notify: type=$type user=$username")
+                        HookTrace.debug { "$TAG eu5.m.m notify: type=$type user=$username" }
 
                         // 用官方 zt5.e.h(username) 实时取这条群会话最新的官方 a0（含格式化好的最新摘要/时间），
                         // 先把群聊快照更新掉，二级页面刷新时才能拿到最新预览，而不是等主列表重载
@@ -446,13 +446,13 @@ object VirtualConversationHook {
                         // 二级页面（群助手）正开着的话也尽快刷新最新消息预览
                         ChatRoomActivityHook.scheduleRefresh(150L)
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG onRecyclerConversationChange error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG onRecyclerConversationChange error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
             })
-            HookTrace.log("$TAG hookRecyclerBranch success")
+            HookTrace.debug { "$TAG hookRecyclerBranch success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookRecyclerBranch failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookRecyclerBranch failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -473,23 +473,23 @@ object VirtualConversationHook {
                                 val username = XposedHelpers.callMethod(conv, "e1") as? String ?: return
                                 if (username != VIRTUAL_USERNAME) return
 
-                                HookTrace.log("$TAG click: virtual conversation clicked, open ConvBox Activity")
+                                HookTrace.debug { "$TAG click: virtual conversation clicked, open ConvBox Activity" }
                                 // 已经消费掉这次点击，官方点击逻辑不再执行
                                 param.result = true
                                 val activity = param.args.getOrNull(0) as? Activity
                                 if (activity != null) {
                                     ChatRoomActivityHook.launch(activity)
                                 } else {
-                                    HookTrace.log("$TAG click: activity is null")
+                                    HookTrace.error("$TAG click: activity is null")
                                 }
                             } catch (t: Throwable) {
-                                HookTrace.log("$TAG onConversationClick error: ${HookTrace.describeThrowable(t)}")
+                                HookTrace.error("$TAG onConversationClick error: ${HookTrace.describeThrowable(t)}")
                             }
                         }
                     })
-            HookTrace.log("$TAG hookConversationClick success")
+            HookTrace.debug { "$TAG hookConversationClick success" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hookConversationClick failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hookConversationClick failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -500,7 +500,7 @@ object VirtualConversationHook {
         val request = param.args.getOrNull(0) ?: return
         val result = param.result ?: return
         val rawList = XposedHelpers.getObjectField(result, FIELD_O0_LIST) as? ArrayList<*> ?: run {
-            HookTrace.log("$TAG inject: o0.$FIELD_O0_LIST is not ArrayList, result=${result.javaClass.name}")
+            HookTrace.debug { "$TAG inject: o0.$FIELD_O0_LIST is not ArrayList, result=${result.javaClass.name}" }
             return
         }
         if (rawList.isEmpty()) return
@@ -588,7 +588,7 @@ object VirtualConversationHook {
                 } else {
                     totalUnread += unread
                 }
-                HookTrace.log("$TAG unreadGroup user=$username unread=$unread muted=$muted displayType=$displayType officialS=$officialMuted apiMuted=$apiMuted")
+                HookTrace.debug { "$TAG unreadGroup user=$username unread=$unread muted=$muted displayType=$displayType officialS=$officialMuted apiMuted=$apiMuted" }
             }
             val time = (XposedHelpers.callMethod(conv, "w0") as? Long) ?: 0L
             if (time > latestTime) latestTime = time
@@ -601,13 +601,13 @@ object VirtualConversationHook {
                     latestPreviewTime = time
                 }
             } catch (t: Throwable) {
-                HookTrace.log("$TAG build preview error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG build preview error: ${HookTrace.describeThrowable(t)}")
             }
 
             try {
                 snapshot[username] = buildChatInfoModel(item, conv)
             } catch (t: Throwable) {
-                HookTrace.log("$TAG snapshot item error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG snapshot item error: ${HookTrace.describeThrowable(t)}")
             }
 
             if (template == null) {
@@ -671,7 +671,7 @@ object VirtualConversationHook {
         val callNo = ++injectCallCount
         if (isFirstPage && template != null) {
             if (virtualEntryHidden) {
-                HookTrace.log("$TAG virtual entry hidden, skip main list insert")
+                HookTrace.debug { "$TAG virtual entry hidden, skip main list insert" }
             } else {
                 val virtualItem = createVirtualItem(dataSource, template, totalUnread, latestTime, latestPreview)
                 if (virtualItem != null) {
@@ -679,7 +679,7 @@ object VirtualConversationHook {
                         // 冷启动预载：先暂存，等 eu5.x 构造结束再塞进首帧展示列表，
                         // 不修改预载的 g() 返回结果，避免后续完整加载时出现两条「群助手」
                         pendingPreloadEntry = PendingPreloadEntry(templateIndex.coerceIn(0, kept.size), virtualItem)
-                        HookTrace.log("$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread")
+                        HookTrace.debug { "$TAG preload virtual entry stashed idx=$templateIndex unread=$totalUnread" }
                     } else if (templateIndex in 0..kept.size) {
                         kept.add(templateIndex, virtualItem)
                     }
@@ -690,13 +690,15 @@ object VirtualConversationHook {
         XposedHelpers.setObjectField(result, FIELD_O0_LIST, kept)
 
         if (callNo <= 3 || removedCount == 0) {
-            HookTrace.log("$TAG inject: call=$callNo source=${dataSource?.javaClass?.name} raw=${rawList.size} " +
-                    "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
-                    "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread")
+            HookTrace.debug {
+                "$TAG inject: call=$callNo source=${dataSource?.javaClass?.name} raw=${rawList.size} " +
+                        "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
+                        "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread"
+            }
         }
         if (callNo <= 2 && snapshot.isNotEmpty()) {
             snapshot.entries.take(3).forEach { (username, model) ->
-                HookTrace.log("$TAG snapshot item: $username | ${model.nickname} | ${model.content.take(80)} | ${model.conversationTime}")
+                HookTrace.debug { "$TAG snapshot item: $username | ${model.nickname} | ${model.content.take(80)} | ${model.conversationTime}" }
             }
         }
     }
@@ -713,11 +715,11 @@ object VirtualConversationHook {
             val fresh = try {
                 XposedHelpers.callMethod(dataSource, "h", username)
             } catch (t: Throwable) {
-                HookTrace.log("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
                 return
             }
             if (fresh == null) {
-                HookTrace.log("$TAG refreshSingleChatRoom: h($username) null type=$type")
+                HookTrace.debug { "$TAG refreshSingleChatRoom: h($username) null type=$type" }
                 return
             }
             val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
@@ -732,13 +734,15 @@ object VirtualConversationHook {
             com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
             if (virtualEntryHidden && (model.unReadCount > previousUnread || model.field_conversationTime > previousTime)) {
                 virtualEntryHidden = false
-                HookTrace.log("$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}")
+                HookTrace.debug { "$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}" }
                 scheduleFullRefresh()
             }
-            HookTrace.log("$TAG refreshSingleChatRoom ok type=$type user=$username " +
-                    "content=${model.content.take(60)} time=${model.conversationTime}")
+            HookTrace.debug {
+                "$TAG refreshSingleChatRoom ok type=$type user=$username " +
+                        "content=${model.content.take(60)} time=${model.conversationTime}"
+            }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -750,7 +754,7 @@ object VirtualConversationHook {
     private fun applyPendingPreloadToAdapter(adapter: Any) {
         if (virtualEntryHidden) {
             pendingPreloadEntry = null
-            HookTrace.log("$TAG applyPendingPreload: virtual entry hidden, skip")
+            HookTrace.debug { "$TAG applyPendingPreload: virtual entry hidden, skip" }
             return
         }
         val pending = pendingPreloadEntry ?: return
@@ -759,19 +763,19 @@ object VirtualConversationHook {
             val mvvmList = XposedHelpers.getObjectField(adapter, "I")
             val currentList = findMvvmDisplayList(mvvmList)
             if (currentList == null) {
-                HookTrace.log("$TAG applyPendingPreload: display list not found in ${mvvmList.javaClass.name}")
+                HookTrace.debug { "$TAG applyPendingPreload: display list not found in ${mvvmList.javaClass.name}" }
                 return
             }
             if (containsVirtualItem(currentList)) {
-                HookTrace.log("$TAG applyPendingPreload: virtual already exists")
+                HookTrace.debug { "$TAG applyPendingPreload: virtual already exists" }
                 return
             }
             val idx = pending.index.coerceIn(0, currentList.size)
             @Suppress("UNCHECKED_CAST")
             (currentList as ArrayList<Any>).add(idx, pending.item)
-            HookTrace.log("$TAG applyPendingPreload ok: idx=$idx size=${currentList.size}")
+            HookTrace.debug { "$TAG applyPendingPreload ok: idx=$idx size=${currentList.size}" }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG applyPendingPreload failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG applyPendingPreload failed: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -800,11 +804,11 @@ object VirtualConversationHook {
                 }
             }
             if (fallback == null) {
-                HookTrace.log("$TAG findMvvmDisplayList fields=${names.joinToString()}")
+                HookTrace.debug { "$TAG findMvvmDisplayList fields=${names.joinToString()}" }
             }
             fallback
         } catch (t: Throwable) {
-            HookTrace.log("$TAG findMvvmDisplayList scan error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG findMvvmDisplayList scan error: ${HookTrace.describeThrowable(t)}")
             null
         }
     }
@@ -837,7 +841,7 @@ object VirtualConversationHook {
         } catch (t: Throwable) {
             if (!muteHelperErrorLogged) {
                 muteHelperErrorLogged = true
-                HookTrace.log("$TAG isConversationMuted error: ${HookTrace.describeThrowable(t)}")
+                HookTrace.error("$TAG isConversationMuted error: ${HookTrace.describeThrowable(t)}")
             }
             false
         }
@@ -926,7 +930,7 @@ object VirtualConversationHook {
                 XposedHelpers.setObjectField(virtual, FIELD_A0_UNREAD_TYPE, unreadType)
             }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG c4.b error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG c4.b error: ${HookTrace.describeThrowable(t)}")
         }
 
         if (injectCallCount < 3) {
@@ -952,11 +956,11 @@ object VirtualConversationHook {
             if (item != null && a0Class.isInstance(item)) {
                 item
             } else {
-                HookTrace.log("$TAG tryBuildItemByOfficial got unexpected result: $item")
+                HookTrace.debug { "$TAG tryBuildItemByOfficial got unexpected result: $item" }
                 null
             }
         } catch (t: Throwable) {
-            HookTrace.log("$TAG tryBuildItemByOfficial failed: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG tryBuildItemByOfficial failed: ${HookTrace.describeThrowable(t)}")
             null
         }
     }
@@ -974,6 +978,7 @@ object VirtualConversationHook {
     }
 
     private fun dumpA0Fields(tag: String, item: Any) {
+        if (!HookTrace.isDebug) return
         try {
             val sb = StringBuilder("$TAG $tag ")
             for (name in arrayOf("i", "m", "n", "o", "w", "A", "p", "q", "r", "s", "t", "u", "v", "y")) {
@@ -990,7 +995,7 @@ object VirtualConversationHook {
                 "?"
             }
             sb.append("x=").append(xDesc)
-            HookTrace.log(sb.toString())
+            HookTrace.debug { sb.toString() }
         } catch (_: Throwable) {
         }
     }
@@ -1059,10 +1064,10 @@ object VirtualConversationHook {
     fun hideVirtualEntry(reason: String) {
         try {
             virtualEntryHidden = true
-            HookTrace.log("$TAG hideVirtualEntry: $reason -> main list refresh")
+            HookTrace.debug { "$TAG hideVirtualEntry: $reason -> main list refresh" }
             scheduleFullRefresh()
         } catch (t: Throwable) {
-            HookTrace.log("$TAG hideVirtualEntry error: ${HookTrace.describeThrowable(t)}")
+            HookTrace.error("$TAG hideVirtualEntry error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
@@ -1078,7 +1083,7 @@ object VirtualConversationHook {
                         XposedHelpers.callMethod(controller, "b")
                         done = true
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG listController.b error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG listController.b error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
                 // RecyclerView 分支：
@@ -1090,13 +1095,13 @@ object VirtualConversationHook {
                     try {
                         XposedHelpers.callMethod(adapter, "U2")
                         done = true
-                        HookTrace.log("$TAG scheduleFullRefresh -> adapter.U2(forceResetAllData)")
+                        HookTrace.debug { "$TAG scheduleFullRefresh -> adapter.U2(forceResetAllData)" }
                     } catch (t: Throwable) {
-                        HookTrace.log("$TAG recyclerAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
+                        HookTrace.error("$TAG recyclerAdapter.U2 error: ${HookTrace.describeThrowable(t)}")
                     }
                 }
                 if (!done) {
-                    HookTrace.log("$TAG scheduleFullRefresh: no refresh target (controller=${controller != null}, adapter=${adapter != null})")
+                    HookTrace.error("$TAG scheduleFullRefresh: no refresh target (controller=${controller != null}, adapter=${adapter != null})")
                 }
             }
             pendingRefresh = runnable
@@ -1113,21 +1118,23 @@ object VirtualConversationHook {
         mainHandler.post {
             try {
                 val presenter = RuntimeInfo.chatRoomViewPresenter ?: run {
-                    HookTrace.log("$TAG showChatRoomList, chatRoomViewPresenter is null")
+                    HookTrace.error("$TAG showChatRoomList, chatRoomViewPresenter is null")
                     return@post
                 }
                 val pv = presenter.presenterView
-                HookTrace.log("$TAG showChatRoomList: isStarted=${presenter.isStarted()} " +
-                        "presenterView=${pv.width}x${pv.height} vis=${pv.visibility} " +
-                        "parent=${pv.parent?.javaClass?.name} parentSize=${(pv.parent as? View)?.width}x${(pv.parent as? View)?.height}")
+                HookTrace.debug {
+                    "$TAG showChatRoomList: isStarted=${presenter.isStarted()} " +
+                            "presenterView=${pv.width}x${pv.height} vis=${pv.visibility} " +
+                            "parent=${pv.parent?.javaClass?.name} parentSize=${(pv.parent as? View)?.width}x${(pv.parent as? View)?.height}"
+                }
                 if (!presenter.isStarted()) {
                     presenter.start()
                 }
-                HookTrace.log("$TAG showChatRoomList: start done, call show()")
+                HookTrace.debug { "$TAG showChatRoomList: start done, call show()" }
                 presenter.show()
-                HookTrace.log("$TAG showChatRoomList: show() returned")
+                HookTrace.debug { "$TAG showChatRoomList: show() returned" }
             } catch (t: Throwable) {
-                HookTrace.log("$TAG showChatRoomList error: ${android.util.Log.getStackTraceString(t)}")
+                HookTrace.error("$TAG showChatRoomList error: ${android.util.Log.getStackTraceString(t)}")
             }
         }
     }
