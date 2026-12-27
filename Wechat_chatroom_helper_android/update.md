@@ -70,3 +70,39 @@ versionName "2.0.0"
 
 29. 确认国内版同样存在二级页面快照按首次插入顺序展示的问题，官方国内版会话查询同样使用 order by flag desc, conversationTime desc；国内版 VirtualConversationHook 已与 Play 版一致改为原始 flag 降序、conversationTime 降序排序，并在快照合并与单群刷新后重新排序。
 30. 版本号改为 2.1.3，versionCode 改为 73，并重新编译交付 release/debug 两个 APK。
+
+2026-12-27 追加：修复“折叠该聊天”与群助手的冲突（2.1.4 / versionCode 74）
+
+31. 国内版与 Play 版同步识别已折叠群聊：会话 parentRef 为 message_fold，或官方“折叠的聊天”展开事件（会话通知 type=8 的 username 名单）标记过的群聊，统一视为已折叠群聊。
+32. 已折叠群聊不再进入群助手快照与未读/摘要统计，并从群助手二级页面隐藏；主列表数据源返回这类会话时原样保留，让微信官方“折叠的聊天”区域自己展示，点击走官方折叠/展开逻辑而不是进入群助手。
+33. 修复快照只增不删的问题：注入主列表或收到单群变更时会清理已折叠群聊的快照；单群刷新 refreshSingleChatRoom 遇到已折叠群聊直接移除快照并刷新二级页，不再把折叠群重新塞回群助手。
+34. 群聊折叠/展开的批量通知（type=8）不再被模块吞掉，记录官方传来的折叠名单并触发整表刷新；折叠状态下仍能出现在主列表的群聊会从折叠名单移除，重新归入群助手。所有群聊都折叠时仍保留群助手空入口，不抢占官方折叠区域。
+35. 版本号改为 2.1.4，versionCode 改为 74，并重新编译交付 release/debug 两个 APK。
+
+2026-12-27 追加：修复 2.1.4 折叠群聊识别在展开态失效的问题（2.1.5 / versionCode 75）
+
+36. 根据 Play 版 debug 日志（folded=0、fold batch notify names=1 groups=0）与 targe_play 源码确认：官方「折叠的聊天」在展开态（fold_button_status_int_sync=262144）会通过 ij5.x.i(list, "") 清空被折叠会话的 parentRef，但会话仍保留置顶 flag（0x4000000000000000）；官方 m4.H()/I()/K()、oq5.i1.C() 与 performAllCollapse() 都是按「置顶 flag + foldStatus != 65536」判定折叠区成员，所以 2.1.4 只检查 parentRef 与 type=8 名单时折叠群会被重新收进群助手。
+37. 国内版与 Play 版的 isFoldedGroup 统一改为：parentRef == "message_fold"；或 foldStatus != 65536 且会话仍处于置顶态（0x4000000000000000）；或处于官方 type=8 折叠名单内。展开态显示在主列表的折叠群原样保留给官方折叠区域，不再进入群助手快照与二级页面。
+38. 取消置顶 / 取消折叠时清理缓存名单：注入主列表和 refreshSingleChatRoom 中，若 parentRef 不是 message_fold 且会话已不再置顶（或折叠功能已关闭），从 foldedGroupUsernames 移除该群；折叠群刷新仍会从快照删除并刷新二级页，结束群聊“消失后回不来”的状态。
+39. 日志补充 foldStatus、pinned 及 type=8 名单样例，便于后续直接确认官方折叠状态与名单内容。
+40. 版本号改为 2.1.5，versionCode 改为 75，并重新编译交付 release/debug 两个 APK。
+
+2026-12-27 追加：补齐折叠开关诊断日志（2.1.6 / versionCode 76，debug 版）
+
+41. 根据 targe_play/mm/ui/SingleChatInfoUI.java 确认：聊天设置页“消息免打扰 -> 折叠该聊天”开关 key 为 room_set_to_conv_box，点击后仅通过 lq3.e(CHAT_DETAIL, REQUEST, FOLD_CHAT/UNFOLD_CHAT) 发送服务端请求，本地写入发生在其后的服务端回调/会话存储更新中。
+42. Play 版 debug 构建补充折叠诊断 Hook：聊天设置页 onPreferenceTreeClick、ln.j2.M1(parentRef setter)、ij5.x.g/h/i（parentRef/attrflag 批量写入）、m4.k(message_fold 删除)、m4.h/i（会话更新落库）均输出目标会话 parentRef、置顶 flag、attrflag 及 bit2、foldStatus 原始值与反射异常、foldDb 名单；inject 汇总日志不再仅限前 4 次，并输出目标会话是否出现在 rawList；refreshSingleChatRoom 每次输出完整状态。
+43. 版本号改为 2.1.6，versionCode 改为 76，本次仅编译交付 debug APK 用于验证折叠开关写入链路。
+
+2026-12-27 追加：修复“折叠该聊天”写入 conversationboxservice 的识别问题（2.1.7 / versionCode 77，debug 版）
+
+44. 根据 Play 版 wcrh_hook(10).log 与国内版 wcrh_hook(11).log 确认：“折叠该聊天”开启后官方实际将会话 parentRef 写为 conversationboxservice（不是 message_fold），且 fold_button_status_int_sync 保持 65536 不变；此前 isFoldedGroup() 只认 message_fold 与折叠区置顶态，导致 Play 版群助手二级页仍保留该群、继续刷新快照，国内版则只是碰巧被 MessageFactory SQL 过滤隐藏。
+45. 国内版与 Play 版 VirtualConversationHook / PlayVirtualConversationHook 统一增加 CONV_BOX_PARENT_REF = "conversationboxservice"：isFoldedGroup()、inject 主列表注入、refreshSingleChatRoom 单群刷新都识别 conversationboxservice 为已折叠；收到折叠会话变更时直接移除群助手快照并刷新二级页，不再更新未读/摘要。
+46. 国内版 MessageFactory.SqlForGetAllChatRoom 改为只查询 parentRef 为 null 或空字符串的群聊，明确排除 message_fold 与 conversationboxservice，不再依赖 SQL 条件“碰巧”隐藏已折叠群。
+47. 修复点击官方“折叠的聊天”入口可能被群助手二次页面 Hook 劫持的问题：ChatRoomActivityHook / PlayChatRoomActivityHook 启动群助手二级页时写入自定义 extra wechat_chatroom_helper_group_assistant_page=true；ConvBoxServiceConversationUI 的注入逻辑只在存在该 extra 时生效，官方自己打开的折叠聊天入口保持官方标题、官方列表与官方点击逻辑。
+48. Play 版诊断日志补充 conversationboxservice 相关 m4 更新与删除日志；版本号改为 2.1.7，versionCode 改为 77，本次交付 debug APK 继续测试国内版与 Play 版折叠效果。
+
+2026-12-27 追加：发布“折叠该聊天”修复正式版（2.1.8 / versionCode 78）
+
+49. 根据 Play 版 wcrh_hook(12).log 与国内版 wcrh_hook(13).log 验证：折叠群聊已能被正确识别为 parentRef=conversationboxservice，折叠后从群助手二级页面移除并跳过群助手快照/未读更新；取消折叠后重新回到群助手。
+50. 验证点击官方“折叠的聊天”入口时模块不再注入群助手页面，保持微信官方折叠聊天列表与交互；Play 版与国内版均通过。
+51. 版本号改为 2.1.8，versionCode 改为 78，并同时编译交付 release 与 debug 两个 APK。

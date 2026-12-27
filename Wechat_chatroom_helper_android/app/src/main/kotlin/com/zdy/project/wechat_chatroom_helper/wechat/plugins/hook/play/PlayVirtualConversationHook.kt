@@ -61,6 +61,21 @@ object PlayVirtualConversationHook {
     private const val CLS_MENU_SELECTED_LISTENER = "gl5.u4"
 
     private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
+    private const val FOLD_PARENT_REF = "message_fold"
+    private const val CONV_BOX_PARENT_REF = "conversationboxservice"
+    private const val FOLD_STATUS_OFF = 65536
+    private const val FOLD_STATUS_COLLAPSED = 131072
+    private const val CLS_P4 = "com.tencent.mm.sdk.platformtools.p4"
+    private const val CLS_SINGLE_CHAT_INFO_UI = "com.tencent.mm.ui.SingleChatInfoUI"
+    private const val CLS_J2 = "ln.j2"
+    private const val CLS_IJ5_X = "ij5.x"
+    private const val CLS_IJ5_Y = "ij5.y"
+    private const val CLS_M4 = "com.tencent.mm.storage.m4"
+    private const val CLS_H9 = "c61.h9"
+    private const val FOLD_CONFIG_PREFS = "message_fold_config2"
+    private const val FOLD_STATUS_KEY = "fold_button_status_int_sync"
+    private const val FOLD_SETTING_PREF_KEY = "room_set_to_conv_box"
+    private const val ATTR_FLAG_REFOLD = 2 // SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING，官方用作“待重新折叠”标记位
 
     private const val FIELD_O0_LIST = "b"
     private const val FIELD_N0_FLAG_CURSOR = "c"
@@ -94,11 +109,20 @@ object PlayVirtualConversationHook {
     private val snapshotLock = Any()
     private val snapshotMap: LinkedHashMap<String, ChatInfoModel> = LinkedHashMap()
 
+    /** 「消息免打扰 → 折叠该聊天」的群聊 username 集合；展开态 Play 会把 parentRef 清空，需要靠事件 8 的名单维持 */
+    private val foldedLock = Any()
+    private val foldedGroupUsernames: LinkedHashSet<String> = LinkedHashSet()
+
     @Volatile
     private var virtualEntryHidden = false
 
     @Volatile
     private var injectCallCount = 0
+
+    @Volatile
+    private var diagnosticTargetUsername: String? = null
+
+    private data class FoldConfigSnapshot(val status: Int, val detail: String)
 
     private val firstPageCursor: Long by lazy {
         try {
@@ -134,6 +158,7 @@ object PlayVirtualConversationHook {
         hookConversationClick()
         hookVirtualEntryAvatar()
         hookMainLongPressMenu()
+        hookFoldDiagnostics()
     }
 
     // ---------------------------------------------------------------------
@@ -176,6 +201,8 @@ object PlayVirtualConversationHook {
         } catch (_: Throwable) {
             false
         }
+        val foldInfo = getFoldStatusSnapshot()
+        val foldStatus = foldInfo.status
 
         val sourceName = dataSource?.javaClass?.name ?: ""
         // 冷启动时 oq5.v 构造函数先用 pageSize=30 预载一次；此时适配器还没构造完。
@@ -184,6 +211,7 @@ object PlayVirtualConversationHook {
 
         val kept = ArrayList<Any>(rawList.size + 1)
         val snapshot = LinkedHashMap<String, ChatInfoModel>()
+        val foldedInRaw = ArrayList<String>()
 
         var template: Any? = null
         var templateIndex = -1
@@ -195,6 +223,11 @@ object PlayVirtualConversationHook {
         var latestPreview: CharSequence = ""
         var latestPreviewTime = -1L
         var removedCount = 0
+        var pinnedGroupCount = 0
+        var parentRefGroupCount = 0
+        var attrFlag2GroupCount = 0
+        var foldPseudoInRaw = false
+        var targetSeenInRaw = false
 
         for (element in rawList) {
             val item = element ?: continue
@@ -209,11 +242,35 @@ object PlayVirtualConversationHook {
             }
 
             val username = getUserName(conv)
+            if (username == diagnosticTargetUsername) {
+                targetSeenInRaw = true
+                HookTrace.debug { "$TAG inject target inRaw: ${formatConvState(conv)}" }
+            }
+            if (username == FOLD_PARENT_REF) foldPseudoInRaw = true
             if (!isGroupUsername(username)) {
                 kept.add(item)
                 continue
             }
+            if (isPinned(conv)) pinnedGroupCount++
+            val rawParentRef = getParentRef(conv)
+            if (!rawParentRef.isNullOrEmpty()) parentRefGroupCount++
+            if ((getAttrFlag(conv) and ATTR_FLAG_REFOLD) != 0) attrFlag2GroupCount++
             if (isWhiteList(username)) {
+                kept.add(item)
+                continue
+            }
+            val parentRef = rawParentRef
+            val pinned = isPinned(conv)
+            if (isFoldedParentRef(parentRef)) {
+                addFoldedUsername(username)
+            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
+                // 展开态官方会清空 parentRef；仍置顶的群聊才是官方折叠区里的会话。
+                // 取消置顶/取消折叠后这里会把缓存名单里的旧记录清掉，避免群聊回不来。
+                removeFoldedUsername(username)
+            }
+            if (isFoldedGroup(username, conv, foldStatus)) {
+                foldedInRaw.add(username)
+                // 已折叠的群聊交给微信官方「折叠的聊天」区域显示，不能再收进群助手
                 kept.add(item)
                 continue
             }
@@ -273,8 +330,45 @@ object PlayVirtualConversationHook {
             }
             templateIndex = insertAt
         }
+        // 所有群聊都折叠后，普通群聊模板不存在了，群助手入口仍然保留（空列表），不抢占官方折叠区域
+        if (template == null && kept.isNotEmpty()) {
+            var fallbackIndex = -1
+            for (i in kept.indices) {
+                val keepItem = kept[i] ?: continue
+                val keepConv = try {
+                    XposedHelpers.getObjectField(keepItem, FIELD_A0_CONV)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                if (getUserName(keepConv) == FOLD_PARENT_REF || getUserName(keepConv) == CONV_BOX_PARENT_REF) continue
+                if (!isPinned(keepConv)) {
+                    fallbackIndex = i
+                    break
+                }
+            }
+            if (fallbackIndex == -1) {
+                for (i in kept.indices) {
+                    val keepItem = kept[i] ?: continue
+                    val keepConv = try {
+                        XposedHelpers.getObjectField(keepItem, FIELD_A0_CONV)
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+                    if (getUserName(keepConv) != FOLD_PARENT_REF && getUserName(keepConv) != CONV_BOX_PARENT_REF) {
+                        fallbackIndex = i
+                        break
+                    }
+                }
+            }
+            if (fallbackIndex == -1) fallbackIndex = 0
+            template = kept[fallbackIndex]
+            templateIndex = fallbackIndex
+        }
 
+        val foldedNames = LinkedHashSet<String>(foldedInRaw)
+        synchronized(foldedLock) { foldedNames.addAll(foldedGroupUsernames) }
         synchronized(snapshotLock) {
+            for (name in foldedNames) snapshotMap.remove(name)
             for ((key, value) in snapshot) snapshotMap[key] = value
             chatRoomSnapshot = buildSortedSnapshotLocked()
         }
@@ -301,12 +395,15 @@ object PlayVirtualConversationHook {
 
         XposedHelpers.setObjectField(result, FIELD_O0_LIST, kept)
 
-        if (callNo <= 4 || removedCount == 0) {
-            HookTrace.debug {
-                "$TAG inject: call=$callNo source=$sourceName raw=${rawList.size} " +
-                        "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
-                        "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread"
-            }
+        val foldDb = getMessageFoldSnapshot()
+        val targetMissing = diagnosticTargetUsername?.let { it.isNotEmpty() && !targetSeenInRaw } ?: false
+        HookTrace.debug {
+            "$TAG inject: call=$callNo source=$sourceName raw=${rawList.size} " +
+                    "removed=$removedCount kept=${kept.size} folded=${foldedInRaw.size} " +
+                    "foldStatus=$foldStatus detail=${foldInfo.detail} foldPseudoInRaw=$foldPseudoInRaw " +
+                    "pinnedGroups=$pinnedGroupCount parentRefGroups=$parentRefGroupCount attr2Groups=$attrFlag2GroupCount " +
+                    "foldDbCount=${foldDb.first} foldDb=${foldDb.second} target=${diagnosticTargetUsername ?: "-"} targetMissing=$targetMissing " +
+                    "firstPage=$isFirstPage template=${template != null} preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread"
         }
         if (callNo <= 2 && snapshot.isNotEmpty()) {
             snapshot.entries.take(3).forEach { (username, model) ->
@@ -503,6 +600,11 @@ object PlayVirtualConversationHook {
     private fun handleConversationNotify(dataSource: Any?, type: Int?, username: String?, param: XC_MethodHook.MethodHookParam) {
         try {
             if (type == null || username == null) return
+            if (type == 8) {
+                // 折叠/展开「折叠的聊天」：payload 是官方批量更新的 username（分号拼接）
+                handleFoldBatchNotify(username)
+                return
+            }
             if (!isGroupUsername(username)) return
             if (type != 2 && type != 3 && type != 4 && type != 5) return
             if (isWhiteList(username)) return
@@ -533,6 +635,31 @@ object PlayVirtualConversationHook {
                 return
             }
             val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
+            val parentRef = getParentRef(conv)
+            val foldInfo = getFoldStatusSnapshot()
+            val foldStatus = foldInfo.status
+            val pinned = isPinned(conv)
+            if (isFoldedParentRef(parentRef)) {
+                addFoldedUsername(username)
+            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
+                removeFoldedUsername(username)
+            }
+            val folded = isFoldedGroup(username, conv, foldStatus)
+            val foldDb = getMessageFoldSnapshot()
+            HookTrace.debug {
+                "$TAG refreshSingleChatRoom state type=$type ${formatConvState(conv)} " +
+                        "folded=$folded foldStatus=$foldStatus detail=${foldInfo.detail} " +
+                        "foldDbCount=${foldDb.first} foldDb=${foldDb.second}"
+            }
+            if (folded) {
+                val removed = synchronized(snapshotLock) { snapshotMap.remove(username) != null }
+                if (removed) {
+                    synchronized(snapshotLock) { chatRoomSnapshot = buildSortedSnapshotLocked() }
+                    PlayChatRoomActivityHook.scheduleRefresh(150L)
+                }
+                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type" }
+                return
+            }
             val displayType = getUnreadDisplayType(conv)
             val model = buildChatInfoModel(fresh, conv, displayType)
             val previous = synchronized(snapshotLock) { snapshotMap[username] }
@@ -908,6 +1035,244 @@ object PlayVirtualConversationHook {
     // 工具方法：全部使用 Play 源码里的真实短方法名/短字段名
     // ---------------------------------------------------------------------
 
+    // ---------------------------------------------------------------------
+    // 7. 折叠诊断 Hook（仅 debug 日志用，不改变官方行为）
+    // ---------------------------------------------------------------------
+
+    private fun hookFoldDiagnostics() {
+        val cl = RuntimeInfo.classloader
+
+        // 聊天设置页：「消息免打扰 -> 折叠该聊天」开关 key=room_set_to_conv_box
+        try {
+            val prefClass = XposedHelpers.findClass("com.tencent.mm.ui.base.preference.Preference", cl)
+            XposedBridge.hookAllMethods(
+                    XposedHelpers.findClass(CLS_SINGLE_CHAT_INFO_UI, cl),
+                    "onPreferenceTreeClick",
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                val preference = param.args?.lastOrNull() ?: return
+                                val key = getPreferenceKey(preference) ?: return
+                                if (key != FOLD_SETTING_PREF_KEY) return
+                                val talker = try {
+                                    XposedHelpers.getObjectField(param.thisObject, "f216209n") as? String
+                                } catch (_: Throwable) {
+                                    null
+                                } ?: ""
+                                if (talker.isNotEmpty()) diagnosticTargetUsername = talker
+                                val checked = try {
+                                    XposedHelpers.callMethod(preference, "V") as? Boolean
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                val conv = queryConversation(talker)
+                                val foldInfo = getFoldStatusSnapshot()
+                                val foldDb = getMessageFoldSnapshot()
+                                HookTrace.debug {
+                                    "$TAG SETTINGS click key=$key talker=$talker checked=$checked result=${param.result} " +
+                                            "conv=${summarizeConv(conv)} foldStatus=${foldInfo.status} detail=${foldInfo.detail} " +
+                                            "foldDbCount=${foldDb.first} foldDb=${foldDb.second}"
+                                }
+                            } catch (t: Throwable) {
+                                HookTrace.error("$TAG settings click log error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.debug { "$TAG hookFoldDiagnostics settings success prefClass=${prefClass.name}" }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG hookFoldDiagnostics settings failed: ${HookTrace.describeThrowable(t)}")
+        }
+
+        // parentRef setter: ln.j2.M1(String)（l4 继承自 ln.j2）
+        try {
+            XposedHelpers.findAndHookMethod(CLS_J2, cl, "M1", String::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                val conv = param.thisObject ?: return
+                                val user = getUserName(conv)
+                                val oldRef = getParentRef(conv)
+                                val newRef = param.args.getOrNull(0) as? String
+                                if (isGroupUsername(user) || user == FOLD_PARENT_REF ||
+                                        oldRef == FOLD_PARENT_REF || newRef == FOLD_PARENT_REF ||
+                                        user == diagnosticTargetUsername) {
+                                    val foldInfo = getFoldStatusSnapshot()
+                                    HookTrace.debug {
+                                        "$TAG parentRefSet before old=${formatConvState(conv)} newParentRef=$newRef " +
+                                                "foldStatus=${foldInfo.status} detail=${foldInfo.detail}"
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                HookTrace.error("$TAG parentRefSet log error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+            HookTrace.debug { "$TAG hookFoldDiagnostics parentRefSet success" }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG hookFoldDiagnostics parentRefSet failed: ${HookTrace.describeThrowable(t)}")
+        }
+
+        // 官方折叠写入入口：ij5.x.g/h/i
+        try {
+            val xClass = XposedHelpers.findClass(CLS_IJ5_X, cl)
+            XposedBridge.hookAllMethods(xClass, "g", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    logIj5xCall("g", param, param.args)
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    logIj5xResult("g", param)
+                }
+            })
+            XposedBridge.hookAllMethods(xClass, "h", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    logIj5xCall("h", param, param.args)
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    logIj5xResult("h", param)
+                }
+            })
+            XposedBridge.hookAllMethods(xClass, "i", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    logIj5xCall("i", param, param.args)
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    logIj5xResult("i", param)
+                }
+            })
+            HookTrace.debug { "$TAG hookFoldDiagnostics ij5.x success" }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG hookFoldDiagnostics ij5.x failed: ${HookTrace.describeThrowable(t)}")
+        }
+
+        // 会话存储更新：m4.k 删除折叠项；m4.h / m4.i 写入或更新会话（服务端响应最终落库入口）
+        try {
+            val m4Class = XposedHelpers.findClass(CLS_M4, cl)
+            XposedBridge.hookAllMethods(m4Class, "k", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    try {
+                        val arg = param.args?.getOrNull(0)
+                        if (arg == FOLD_PARENT_REF || arg == CONV_BOX_PARENT_REF) {
+                            val foldInfo = getFoldStatusSnapshot()
+                            HookTrace.debug { "$TAG m4.k delete $arg foldStatus=${foldInfo.status} detail=${foldInfo.detail}" }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            })
+            XposedBridge.hookAllMethods(m4Class, "h", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    logM4ConvUpdate("h.before", param)
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    logM4ConvUpdate("h.after", param)
+                }
+            })
+            XposedBridge.hookAllMethods(m4Class, "i", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    logM4ConvUpdate("i.before", param)
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    logM4ConvUpdate("i.after", param)
+                }
+            })
+            HookTrace.debug { "$TAG hookFoldDiagnostics m4 success" }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG hookFoldDiagnostics m4 failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun getPreferenceKey(preference: Any): String? {
+        try {
+            val v = XposedHelpers.getObjectField(preference, "f216944q")
+            if (v is String) return v
+        } catch (_: Throwable) {
+        }
+        try {
+            val v = XposedHelpers.callMethod(preference, "getKey") as? String
+            if (v != null) return v
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    private fun logIj5xCall(methodName: String, param: XC_MethodHook.MethodHookParam, args: Array<Any?>?) {
+        try {
+            if (args == null || args.size !in 2..3) return
+            val target = when (val first = args[0]) {
+                is String -> first
+                is Collection<*> -> first.joinToString(",")
+                else -> return
+            }
+            val parentRef = args[1] as? String ?: return
+            val interesting = isGroupUsername(target) || target.contains(FOLD_PARENT_REF) ||
+                    diagnosticTargetUsername?.let { target.contains(it) } == true
+            if (!interesting) return
+            val foldInfo = getFoldStatusSnapshot()
+            val foldDb = getMessageFoldSnapshot()
+            HookTrace.debug {
+                "$TAG ij5.x.$methodName before target=$target parentRef=$parentRef arg2=${args.getOrNull(2) ?: "-"} " +
+                        "foldStatus=${foldInfo.status} detail=${foldInfo.detail} foldDbCount=${foldDb.first} foldDb=${foldDb.second}"
+            }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG ij5x log error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun logIj5xResult(methodName: String, param: XC_MethodHook.MethodHookParam) {
+        try {
+            val args = param.args ?: return
+            if (args.size !in 2..3) return
+            val first = args[0]
+            val target = if (first is String) first else if (first is Collection<*>) {
+                val s = first.joinToString(",") { it.toString() }
+                if (!s.contains("@chatroom") && !s.contains(FOLD_PARENT_REF) && diagnosticTargetUsername?.let { s.contains(it) } != true) return
+                s
+            } else return
+            if (!(isGroupUsername(target) || target.contains(FOLD_PARENT_REF) ||
+                            diagnosticTargetUsername?.let { target.contains(it) } == true)) return
+            val afterUser = if (first is String) queryConversation(first) else null
+            val foldDb = getMessageFoldSnapshot()
+            HookTrace.debug {
+                "$TAG ij5.x.$methodName after target=$target result=${param.result} " +
+                        "convAfter=${summarizeConv(afterUser)} foldDbCount=${foldDb.first} foldDb=${foldDb.second}"
+            }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG ij5x result log error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun logM4ConvUpdate(stage: String, param: XC_MethodHook.MethodHookParam) {
+        try {
+            val args = param.args ?: return
+            if (args.size != 2) return
+            val conv = args[0] ?: return
+            if (!isL4Instance(conv)) return
+            val user = getUserName(conv)
+            val parentRef = getParentRef(conv)
+            val attr = getAttrFlag(conv)
+            val interesting = user == diagnosticTargetUsername ||
+                    isFoldedParentRef(parentRef) ||
+                    user == FOLD_PARENT_REF || user == CONV_BOX_PARENT_REF ||
+                    ((attr and ATTR_FLAG_REFOLD) != 0 && isGroupUsername(user))
+            if (!interesting) return
+            val foldInfo = getFoldStatusSnapshot()
+            val foldDb = getMessageFoldSnapshot()
+            HookTrace.debug {
+                "$TAG m4.$stage ${formatConvState(conv)} arg1=${args.getOrNull(1)} " +
+                        "foldStatus=${foldInfo.status} detail=${foldInfo.detail} foldDbCount=${foldDb.first} foldDb=${foldDb.second}"
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun isL4Instance(obj: Any): Boolean {
+        return try {
+            XposedHelpers.findClass(CLS_L4, RuntimeInfo.classloader).isInstance(obj)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun isGroupUsername(username: String): Boolean {
         return username.endsWith("@chatroom") || username.endsWith("@im.chatroom")
     }
@@ -998,6 +1363,140 @@ object PlayVirtualConversationHook {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    private fun getParentRef(conv: Any): String? {
+        return try {
+            XposedHelpers.callMethod(conv, "W0") as? String
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun getFoldStatusSnapshot(): FoldConfigSnapshot {
+        return try {
+            val cl = RuntimeInfo.classloader
+            val p4Class = XposedHelpers.findClass(CLS_P4, cl)
+            val prefs = XposedHelpers.callStaticMethod(p4Class, "R", FOLD_CONFIG_PREFS)
+            val value = (XposedHelpers.callMethod(prefs, "o", FOLD_STATUS_KEY, 65536) as? Int) ?: 65536
+            FoldConfigSnapshot(value, "ok")
+        } catch (t: Throwable) {
+            FoldConfigSnapshot(65536, "error=${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun getFoldStatus(): Int = getFoldStatusSnapshot().status
+
+    private fun getAttrFlag(conv: Any): Int {
+        return try {
+            XposedHelpers.callMethod(conv, "t0") as? Int ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun formatConvState(conv: Any): String {
+        val flag = getFlag(conv)
+        val attr = getAttrFlag(conv)
+        return "user=${getUserName(conv)} parentRef=${getParentRef(conv)} " +
+                "pinned=${(flag and CONVERSATION_FLAG_PINNED) != 0L} " +
+                "flag=0x${java.lang.Long.toHexString(flag)} attr=0x${Integer.toHexString(attr)} " +
+                "attrBit2=${(attr and ATTR_FLAG_REFOLD) != 0}"
+    }
+
+    private fun getMessageFoldSnapshot(): Pair<Int, String> {
+        return try {
+            val cl = RuntimeInfo.classloader
+            val yClass = XposedHelpers.findClass(CLS_IJ5_Y, cl)
+            val xObj = XposedHelpers.getStaticObjectField(yClass, "f318897a")
+            val count = (XposedHelpers.callMethod(xObj, "c") as? Int) ?: -1
+            val list = (XposedHelpers.callMethod(xObj, "b") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            val shown = if (list.size > 6) list.take(6) + "..." else list
+            count to shown.joinToString(",")
+        } catch (t: Throwable) {
+            -1 to "error=${HookTrace.describeThrowable(t)}"
+        }
+    }
+
+    private fun queryConversation(username: String): Any? {
+        if (username.isEmpty()) return null
+        return try {
+            val cl = RuntimeInfo.classloader
+            val base = XposedHelpers.callStaticMethod(XposedHelpers.findClass(CLS_H9, cl), "b")
+            val storage = XposedHelpers.callMethod(base, "s")
+            XposedHelpers.callMethod(storage, "p", username)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun summarizeConv(conv: Any?): String {
+        return try {
+            if (conv == null) "conv=null" else formatConvState(conv)
+        } catch (t: Throwable) {
+            "convStateError=${HookTrace.describeThrowable(t)}"
+        }
+    }
+
+    private fun isFoldedUsername(username: String): Boolean =
+            synchronized(foldedLock) { foldedGroupUsernames.contains(username) }
+
+    private fun addFoldedUsername(username: String) {
+        if (username.isEmpty()) return
+        synchronized(foldedLock) { foldedGroupUsernames.add(username) }
+    }
+
+    private fun removeFoldedUsername(username: String) {
+        if (username.isEmpty()) return
+        synchronized(foldedLock) { foldedGroupUsernames.remove(username) }
+    }
+
+    private fun isFoldedParentRef(parentRef: String?): Boolean =
+            parentRef == FOLD_PARENT_REF || parentRef == CONV_BOX_PARENT_REF
+
+    private fun isFoldedGroup(username: String, conv: Any?, foldStatus: Int): Boolean {
+        val parentRef = conv?.let { getParentRef(it) }
+        if (isFoldedParentRef(parentRef)) return true
+        if (foldStatus == FOLD_STATUS_OFF) return false
+        // 微信官方折叠区在展开态会清空 parentRef，但「折叠该聊天」的群聊仍保留置顶 flag，
+        // 官方 C()/m4.H()/performAllCollapse() 都是按置顶 flag 判定折叠成员，这里保持一致。
+        if (conv != null && isPinned(conv)) return true
+        return isFoldedUsername(username)
+    }
+
+    private fun handleFoldBatchNotify(payload: String) {
+        try {
+            val names = payload.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            if (names.isEmpty()) return
+            val foldedGroups = names.filter { isGroupUsername(it) && !isWhiteList(it) }
+            synchronized(foldedLock) {
+                foldedGroupUsernames.clear()
+                foldedGroupUsernames.addAll(foldedGroups)
+            }
+            purgeFoldedFromSnapshot(foldedGroups)
+            val foldStatus = getFoldStatus()
+            HookTrace.debug {
+                "$TAG fold batch notify names=${names.size} groups=${foldedGroups.size} foldStatus=$foldStatus " +
+                        "sample=${names.take(3).joinToString(",")}"
+            }
+            // 等官方完成折叠/展开动画后整表重载，确保主列表和群助手入口摘要同步刷新
+            scheduleFullRefresh()
+            PlayChatRoomActivityHook.scheduleRefresh(120L)
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG handleFoldBatchNotify error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun purgeFoldedFromSnapshot(names: Collection<String>) {
+        if (names.isEmpty()) return
+        var changed = false
+        synchronized(snapshotLock) {
+            for (name in names) {
+                if (snapshotMap.remove(name) != null) changed = true
+            }
+            if (changed) chatRoomSnapshot = buildSortedSnapshotLocked()
+        }
+        if (changed) PlayChatRoomActivityHook.scheduleRefresh(120L)
     }
 
     private fun isWhiteList(username: String): Boolean {

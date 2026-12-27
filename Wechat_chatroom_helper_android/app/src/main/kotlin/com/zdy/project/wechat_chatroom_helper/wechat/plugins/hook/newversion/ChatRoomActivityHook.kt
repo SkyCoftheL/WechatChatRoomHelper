@@ -63,6 +63,7 @@ object ChatRoomActivityHook {
 
     /** 官方 ConvBox 启动时默认带的会话 username（不传 Contact_User 时官方自己也用这个默认值） */
     private const val DEFAULT_CONTACT_USER = "conversationboxservice"
+    private const val MODULE_PAGE_EXTRA = "wechat_chatroom_helper_group_assistant_page"
 
     @Volatile
     private var activeFragment: Any? = null
@@ -111,6 +112,7 @@ object ChatRoomActivityHook {
             val intent = Intent()
             intent.setClassName(activity.packageName, ACTIVITY_CLASS)
             intent.putExtra("Contact_User", DEFAULT_CONTACT_USER)
+            intent.putExtra(MODULE_PAGE_EXTRA, true)
             activity.startActivity(intent)
             HookTrace.debug { "$TAG launch $ACTIVITY_CLASS ok" }
         } catch (t: Throwable) {
@@ -204,6 +206,12 @@ object ChatRoomActivityHook {
                     try {
                         val activity = param.thisObject as? Activity ?: return
                         if (activity.javaClass.name != ACTIVITY_CLASS) return
+                        val isModulePage = try {
+                            activity.intent?.getBooleanExtra(MODULE_PAGE_EXTRA, false) == true
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (!isModulePage) return
                         val rv = activeRecyclerView
                         if (rv != null && rv.context === activity) return
                         val fragment = findConvBoxFragment(activity) ?: return
@@ -250,6 +258,16 @@ object ChatRoomActivityHook {
         } catch (_: Throwable) {
             null
         } ?: return
+
+        val isModulePage = try {
+            activity.intent?.getBooleanExtra(MODULE_PAGE_EXTRA, false) == true
+        } catch (_: Throwable) {
+            false
+        }
+        if (!isModulePage) {
+            HookTrace.debug { "$TAG skip official ConvBox page (not module group assistant)" }
+            return
+        }
 
         // 已经注入过（同一 Activity）就不重复注入
         val existing = activeRecyclerView

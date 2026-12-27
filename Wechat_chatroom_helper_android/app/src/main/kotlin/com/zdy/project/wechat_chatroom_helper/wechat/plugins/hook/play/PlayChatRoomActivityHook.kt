@@ -45,6 +45,7 @@ object PlayChatRoomActivityHook {
     private const val MENU_ITEM_PIN = 5
     private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
     private const val DEFAULT_CONTACT_USER = "conversationboxservice"
+    private const val MODULE_PAGE_EXTRA = "wechat_chatroom_helper_group_assistant_page"
 
     @Volatile
     private var activeFragment: Any? = null
@@ -86,6 +87,7 @@ object PlayChatRoomActivityHook {
             val intent = Intent()
             intent.setClassName(activity.packageName, ACTIVITY_CLASS)
             intent.putExtra("Contact_User", DEFAULT_CONTACT_USER)
+            intent.putExtra(MODULE_PAGE_EXTRA, true)
             activity.startActivity(intent)
             HookTrace.debug { "$TAG launch $ACTIVITY_CLASS ok" }
         } catch (t: Throwable) {
@@ -167,6 +169,12 @@ object PlayChatRoomActivityHook {
                     try {
                         val activity = param.thisObject as? Activity ?: return
                         if (activity.javaClass.name != ACTIVITY_CLASS) return
+                        val isModulePage = try {
+                            activity.intent?.getBooleanExtra(MODULE_PAGE_EXTRA, false) == true
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (!isModulePage) return
                         val rv = activeRecyclerView
                         if (rv != null && rv.context === activity) return
                         val fragment = findConvBoxFragment(activity) ?: return
@@ -213,6 +221,16 @@ object PlayChatRoomActivityHook {
         } catch (_: Throwable) {
             null
         } ?: return
+
+        val isModulePage = try {
+            activity.intent?.getBooleanExtra(MODULE_PAGE_EXTRA, false) == true
+        } catch (_: Throwable) {
+            false
+        }
+        if (!isModulePage) {
+            HookTrace.debug { "$TAG skip official ConvBox page (not module group assistant)" }
+            return
+        }
 
         val existing = activeRecyclerView
         if (existing != null && existing.context === activity && activeFragment === fragment) {

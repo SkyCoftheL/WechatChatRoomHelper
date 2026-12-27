@@ -66,6 +66,13 @@ object VirtualConversationHook {
 
     /** 微信会话 flag 里的「置顶」位：it3.b.c(conv, 4, 0L) != 0（0x4000000000000000） */
     private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
+    private const val FOLD_PARENT_REF = "message_fold"
+    private const val CONV_BOX_PARENT_REF = "conversationboxservice"
+    private const val FOLD_STATUS_OFF = 65536
+    private const val FOLD_STATUS_COLLAPSED = 131072
+    private const val CLS_P4 = "com.tencent.mm.sdk.platformtools.p4"
+    private const val FOLD_CONFIG_PREFS = "message_fold_config2"
+    private const val FOLD_STATUS_KEY = "fold_button_status_int_sync"
 
     /** zt5.o0 里承载列表结果的字段（jadx 显示名 f548734b，真实名 b） */
     private const val FIELD_O0_LIST = "b"
@@ -121,6 +128,10 @@ object VirtualConversationHook {
     private val snapshotLock = Any()
 
     private val snapshotMap: LinkedHashMap<String, ChatInfoModel> = LinkedHashMap()
+
+    /** 「消息免打扰 → 折叠该聊天」的群聊 username 集合；展开态若 parentRef 被清空仍能识别 */
+    private val foldedLock = Any()
+    private val foldedGroupUsernames: LinkedHashSet<String> = LinkedHashSet()
 
     /** 主页长按群助手入口选择「不显示/删除该聊天」后，暂时不向主列表插入虚拟入口；有新群消息时自动恢复 */
     @Volatile
@@ -389,6 +400,11 @@ object VirtualConversationHook {
                                     if (controller != null) listController = controller
                                 } catch (_: Throwable) {
                                 }
+                                if (type == 8) {
+                                    // 折叠/展开「折叠的聊天」：payload 是官方批量更新的 username（分号拼接）
+                                    handleFoldBatchNotify(username)
+                                    return
+                                }
                                 if (!username.endsWith("@chatroom")) return
                                 if (type != 2 && type != 3 && type != 4 && type != 5) return
                                 if (isWhiteList(username)) return
@@ -444,6 +460,11 @@ object VirtualConversationHook {
                         if (args.size != 3) return
                         val type = args[1] as? Int ?: return
                         val username = args[2] as? String ?: return
+                        if (type == 8) {
+                            // 折叠/展开「折叠的聊天」：payload 是官方批量更新的 username（分号拼接）
+                            handleFoldBatchNotify(username)
+                            return
+                        }
                         if (!username.endsWith("@chatroom")) return
                         if (type != 2 && type != 3 && type != 4 && type != 5) return
                         if (isWhiteList(username)) return
@@ -530,6 +551,7 @@ object VirtualConversationHook {
         }
 
         val isFirstPage = XposedHelpers.getLongField(request, FIELD_N0_FLAG_CURSOR) == firstPageCursor
+        val foldStatus = getFoldStatus()
 
         // eu5.x 构造函数里会先自己 g() 一次(pageSize=30)拿 initList，
         // 紧接着 MvvmList 还会以 pageSize=100 重新加载首页；
@@ -538,6 +560,7 @@ object VirtualConversationHook {
 
         val kept = ArrayList<Any>(rawList.size + 1)
         val snapshot = LinkedHashMap<String, ChatInfoModel>()
+        val foldedInRaw = ArrayList<String>()
 
         var template: Any? = null
         var templateIndex = -1
@@ -568,6 +591,21 @@ object VirtualConversationHook {
 
             // 白名单里的群聊保持官方原样显示在列表里
             if (isWhiteList(username)) {
+                kept.add(item)
+                continue
+            }
+            val parentRef = getParentRef(conv)
+            val pinned = isPinned(conv)
+            if (isFoldedParentRef(parentRef)) {
+                addFoldedUsername(username)
+            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
+                // 展开态官方会清空 parentRef；仍置顶的群聊才是官方折叠区里的会话。
+                // 取消置顶/取消折叠后这里会把缓存名单里的旧记录清掉，避免群聊回不来。
+                removeFoldedUsername(username)
+            }
+            if (isFoldedGroup(username, conv, foldStatus)) {
+                foldedInRaw.add(username)
+                // 已折叠的群聊交给微信官方「折叠的聊天」区域显示，不能再收进群助手
                 kept.add(item)
                 continue
             }
@@ -669,11 +707,61 @@ object VirtualConversationHook {
             }
             templateIndex = insertAt
         }
-
-        synchronized(snapshotLock) {
-            for ((key, value) in snapshot) {
-                snapshotMap[key] = value
+        // 所有群聊都折叠后，普通群聊模板不存在了，群助手入口仍然保留（空列表），不抢占官方折叠区域
+        if (template == null && kept.isNotEmpty()) {
+            var fallbackIndex = -1
+            for (i in kept.indices) {
+                val keepItem = kept[i] ?: continue
+                val keepConv = try {
+                    XposedHelpers.getObjectField(keepItem, FIELD_A0_CONV)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                val keepName = try {
+                    XposedHelpers.callMethod(keepConv, "e1") as? String ?: ""
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (keepName == FOLD_PARENT_REF || keepName == CONV_BOX_PARENT_REF) continue
+                val keepFlag = try {
+                    (XposedHelpers.callMethod(keepConv, "F0") as? Long) ?: 0L
+                } catch (_: Throwable) {
+                    0L
+                }
+                if ((keepFlag and CONVERSATION_FLAG_PINNED) == 0L) {
+                    fallbackIndex = i
+                    break
+                }
             }
+            if (fallbackIndex == -1) {
+                for (i in kept.indices) {
+                    val keepItem = kept[i] ?: continue
+                    val keepConv = try {
+                        XposedHelpers.getObjectField(keepItem, FIELD_A0_CONV)
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+                    val keepName = try {
+                        XposedHelpers.callMethod(keepConv, "e1") as? String ?: ""
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (keepName != FOLD_PARENT_REF && keepName != CONV_BOX_PARENT_REF) {
+                        fallbackIndex = i
+                        break
+                    }
+                }
+            }
+            if (fallbackIndex == -1) fallbackIndex = 0
+            template = kept[fallbackIndex]
+            templateIndex = fallbackIndex
+        }
+
+        val foldedNames = LinkedHashSet<String>(foldedInRaw)
+        synchronized(foldedLock) { foldedNames.addAll(foldedGroupUsernames) }
+        synchronized(snapshotLock) {
+            for (name in foldedNames) snapshotMap.remove(name)
+            for ((key, value) in snapshot) snapshotMap[key] = value
             chatRoomSnapshot = buildSortedSnapshotLocked()
         }
         // 官方会话列表刷新后，群聊的最新消息预览/未读数快照也随之更新；
@@ -706,7 +794,7 @@ object VirtualConversationHook {
         if (callNo <= 3 || removedCount == 0) {
             HookTrace.debug {
                 "$TAG inject: call=$callNo source=${dataSource?.javaClass?.name} raw=${rawList.size} " +
-                        "removed=$removedCount kept=${kept.size} firstPage=$isFirstPage template=${template != null} " +
+                        "removed=$removedCount kept=${kept.size} folded=${foldedInRaw.size} foldStatus=$foldStatus firstPage=$isFirstPage template=${template != null} " +
                         "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread"
             }
         }
@@ -737,6 +825,24 @@ object VirtualConversationHook {
                 return
             }
             val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
+            val parentRef = getParentRef(conv)
+            val foldStatus = getFoldStatus()
+            val pinned = isPinned(conv)
+            if (isFoldedParentRef(parentRef)) {
+                addFoldedUsername(username)
+            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
+                removeFoldedUsername(username)
+            }
+            val folded = isFoldedGroup(username, conv, foldStatus)
+            if (folded) {
+                val removed = synchronized(snapshotLock) { snapshotMap.remove(username) != null }
+                if (removed) {
+                    synchronized(snapshotLock) { chatRoomSnapshot = buildSortedSnapshotLocked() }
+                    ChatRoomActivityHook.scheduleRefresh(150L)
+                }
+                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type parentRef=$parentRef pinned=$pinned foldStatus=$foldStatus" }
+                return
+            }
             val model = buildChatInfoModel(fresh, conv)
             val previous = synchronized(snapshotLock) { snapshotMap[username] }
             val previousUnread = previous?.unReadCount ?: 0
@@ -859,6 +965,94 @@ object VirtualConversationHook {
             }
             false
         }
+    }
+
+    private fun getParentRef(conv: Any): String? {
+        return try {
+            XposedHelpers.callMethod(conv, "T0") as? String
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isPinned(conv: Any): Boolean {
+        val flag = try {
+            XposedHelpers.callMethod(conv, "F0") as? Long ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+        return (flag and CONVERSATION_FLAG_PINNED) != 0L
+    }
+
+    private fun getFoldStatus(): Int {
+        return try {
+            val cl = RuntimeInfo.classloader
+            val p4Class = XposedHelpers.findClass(CLS_P4, cl)
+            val prefs = XposedHelpers.callStaticMethod(p4Class, "R", FOLD_CONFIG_PREFS)
+            (XposedHelpers.callMethod(prefs, "o", FOLD_STATUS_KEY, 65536) as? Int) ?: 65536
+        } catch (_: Throwable) {
+            65536
+        }
+    }
+
+    private fun isFoldedUsername(username: String): Boolean =
+            synchronized(foldedLock) { foldedGroupUsernames.contains(username) }
+
+    private fun addFoldedUsername(username: String) {
+        if (username.isEmpty()) return
+        synchronized(foldedLock) { foldedGroupUsernames.add(username) }
+    }
+
+    private fun removeFoldedUsername(username: String) {
+        if (username.isEmpty()) return
+        synchronized(foldedLock) { foldedGroupUsernames.remove(username) }
+    }
+
+    private fun isFoldedParentRef(parentRef: String?): Boolean =
+            parentRef == FOLD_PARENT_REF || parentRef == CONV_BOX_PARENT_REF
+
+    private fun isFoldedGroup(username: String, conv: Any?, foldStatus: Int): Boolean {
+        val parentRef = conv?.let { getParentRef(it) }
+        if (isFoldedParentRef(parentRef)) return true
+        if (foldStatus == FOLD_STATUS_OFF) return false
+        // 微信官方折叠区在展开态会清空 parentRef，但「折叠该聊天」的群聊仍保留置顶 flag，
+        // 官方 K()/n4.M()/performAllCollapse() 都是按置顶 flag 判定折叠成员，这里保持一致。
+        if (conv != null && isPinned(conv)) return true
+        return isFoldedUsername(username)
+    }
+
+    private fun handleFoldBatchNotify(payload: String) {
+        try {
+            val names = payload.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            if (names.isEmpty()) return
+            val foldedGroups = names.filter { it.endsWith("@chatroom") && !isWhiteList(it) }
+            synchronized(foldedLock) {
+                foldedGroupUsernames.clear()
+                foldedGroupUsernames.addAll(foldedGroups)
+            }
+            purgeFoldedFromSnapshot(foldedGroups)
+            val foldStatus = getFoldStatus()
+            HookTrace.debug {
+                "$TAG fold batch notify names=${names.size} groups=${foldedGroups.size} foldStatus=$foldStatus " +
+                        "sample=${names.take(3).joinToString(",")}"
+            }
+            scheduleFullRefresh()
+            ChatRoomActivityHook.scheduleRefresh(120L)
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG handleFoldBatchNotify error: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun purgeFoldedFromSnapshot(names: Collection<String>) {
+        if (names.isEmpty()) return
+        var changed = false
+        synchronized(snapshotLock) {
+            for (name in names) {
+                if (snapshotMap.remove(name) != null) changed = true
+            }
+            if (changed) chatRoomSnapshot = buildSortedSnapshotLocked()
+        }
+        if (changed) ChatRoomActivityHook.scheduleRefresh(120L)
     }
 
     private fun isWhiteList(username: String): Boolean {

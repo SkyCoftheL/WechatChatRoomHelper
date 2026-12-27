@@ -19,7 +19,7 @@ object MessageFactory {
             "atCount, unReadMuteCount, UnReadInvite from rconversation, rcontact " +
             "where rcontact.username = rconversation.username " +
             "and rconversation.username like '%chatroom' " +
-            "and ( parentRef is null  or parentRef = '' or parentRef = 'message_fold' )  " +
+            "and ( parentRef is null  or parentRef = '' )  " +
             "order by flag desc"
 
     private fun SqlForByUsername(field_username: String) = "select unReadCount, status, flag, isSend, conversationTime, rcontact.usernameFlag, " +
