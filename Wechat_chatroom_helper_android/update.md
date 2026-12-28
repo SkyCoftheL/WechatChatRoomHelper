@@ -106,3 +106,18 @@ versionName "2.0.0"
 49. 根据 Play 版 wcrh_hook(12).log 与国内版 wcrh_hook(13).log 验证：折叠群聊已能被正确识别为 parentRef=conversationboxservice，折叠后从群助手二级页面移除并跳过群助手快照/未读更新；取消折叠后重新回到群助手。
 50. 验证点击官方“折叠的聊天”入口时模块不再注入群助手页面，保持微信官方折叠聊天列表与交互；Play 版与国内版均通过。
 51. 版本号改为 2.1.8，versionCode 改为 78，并同时编译交付 release 与 debug 两个 APK。
+
+2026-12-28 追加：会话通知去重优化（2.1.9 / versionCode 79）
+
+52. 国内版与 Play 版统一增加群聊变更通知合并：type=2/3/4 通知按 username 进入 100ms 合并窗口，同一群窗口内连续多次通知只刷新一次；窗口结束时重新通过官方 h(username) 读取最新会话状态，避免丢失最新未读或摘要。
+53. 仍保持即时拦截官方增量回调（param.result = null），不让群聊被官方塞回主列表；type=8 折叠通知继续走原有 handleFoldBatchNotify 逻辑；type=5 删除通知立即执行并移除该群尚未执行的合并任务。
+54. 增加第二层内容去重：刷新单群后比较展示与排序相关字段（群名、摘要、会话时间、未读数、flag、置顶状态、免打扰状态）；内容完全一致时直接跳过快照更新、全量排序、缓存失效与主列表/二级页刷新。保留“不显示该聊天”后新消息恢复入口逻辑。
+55. Play 版折叠诊断 foldDb 只在 debug 构建读取，避免 release 热路径反复反射读取不存在的 ij5.y 字段；版本号改为 2.1.9，versionCode 改为 79，并同时编译交付 release 与 debug 两个 APK。
+
+2026-12-28 追加：按国内版 / Play 版真实链路分别优化（2.1.10 / versionCode 80）
+
+56. 国内版通知优化聚焦实际热路径 eu5.m.m + MessageFactory：仅 eu5.m.m 的 type=2/3/4 使用 100ms 按群合并队列；旧版 ListView 兼容入口 zt5.z.m 独立走立即刷新，不再共用新版批处理状态。
+57. 国内版通知批次只在检测到至少一个群发生变化时调用一次 MessageFactory.invalidateChatRoomCache()，随后统一触发主列表刷新和二级页刷新；ChatRoomActivityHook.refreshIfActive() 改为 getSpecChatRoom(false)，缓存失效后查一次 DB，800ms 内的重复 UI 刷新复用结果，避免 forceRefresh=true 反复全表查询 rconversation + rcontact；折叠/展开批量通知也同步失效缓存。
+58. Play 版折叠诊断 Hook（SingleChatInfoUI、parentRef.setter、ij5.x、m4.k/h/i）仅在 debug 构建安装，release 不再因每次 m4.h/i 写入执行诊断反射和折叠状态读取。
+59. Play 版围绕 m4.h/i 重复写入与内存快照优化：缓存每个群最近一次应用的完整展示状态（官方 a0 名称/摘要/时间 + parentRef/foldStatus/flag/attr/未读数/免打扰状态），后续通知读到完全一致状态时直接跳过快照重建与刷新；已折叠且不在群助手快照中的群重复通知直接短路，不再触发主列表/二级页刷新。
+60. 版本号改为 2.1.10，versionCode 改为 80，并同时编译交付 release 与 debug 两个 APK。

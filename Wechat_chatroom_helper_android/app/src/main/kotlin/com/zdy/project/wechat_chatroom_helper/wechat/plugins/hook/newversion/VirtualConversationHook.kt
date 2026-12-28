@@ -96,6 +96,44 @@ object VirtualConversationHook {
     @Volatile
     private var pendingRefresh: Runnable? = null
 
+    /**
+     * 会话变更通知去重：同一个群在 100ms 窗口内连续收到多条 type=2/3/4 通知时只合并刷新一次，
+     * 窗口结束时再通过官方 h(username) 读取最新会话状态，避免丢最新未读/摘要。
+     */
+    private const val NOTIFY_COALESCE_DELAY_MS = 100L
+
+    private class PendingConversationNotify(val dataSource: Any?, val type: Int)
+
+    private val pendingNotifyLock = Any()
+    private val pendingConversationNotifies = LinkedHashMap<String, PendingConversationNotify>()
+    private var notifyFlushScheduled = false
+
+    private val notifyFlushRunnable = Runnable {
+        val jobs = synchronized(pendingNotifyLock) {
+            val snapshot = pendingConversationNotifies.entries.map { it.key to it.value }
+            pendingConversationNotifies.clear()
+            notifyFlushScheduled = false
+            snapshot
+        }
+        HookTrace.debug { "$TAG notify flush jobs=${jobs.size} users=${jobs.joinToString(",") { it.first }}" }
+        var refreshNeeded = false
+        var changedCount = 0
+        for ((username, job) in jobs) {
+            if (refreshSingleChatRoom(job.dataSource, username, job.type)) {
+                refreshNeeded = true
+                changedCount++
+            }
+        }
+        if (refreshNeeded) {
+            // 国内版二级页走 MessageFactory.getSpecChatRoom()，一次批次只失效一次短缓存，
+            // 随后的二级页刷新用 getSpecChatRoom(false) 查一次 DB 并在 800ms 内复用结果。
+            com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
+            HookTrace.debug { "$TAG notify batch refresh jobs=${jobs.size} changed=$changedCount invalidate MessageFactory once" }
+            scheduleFullRefresh()
+            ChatRoomActivityHook.scheduleRefresh(150L)
+        }
+    }
+
     /** RecyclerView 分支的适配器实例（eu5.x），刷新用它自己的 U2()（forceResetAllData） */
     @Volatile
     private var recyclerAdapter: Any? = null
@@ -411,15 +449,9 @@ object VirtualConversationHook {
 
                                 HookTrace.debug { "$TAG z.m notify: type=$type user=$username" }
 
-                                // 用官方 zt5.e.h(username) 实时取这条群会话最新的官方 a0（含格式化好的最新摘要/时间），
-                                // 先把群聊快照更新掉，二级页面刷新时才能拿到最新预览，而不是等主列表重载
-                                refreshSingleChatRoom(param.thisObject, username, type)
-
-                                // 群聊的增量通知不交给官方处理，避免单个群聊又被塞回主列表
+                                // ListView 是旧版兼容分支，不参与 eu5.m.m 的合并队列，保持独立立即刷新
                                 param.result = null
-                                scheduleFullRefresh()
-                                // 二级页面（群助手）正开着的话也尽快刷新最新消息预览
-                                ChatRoomActivityHook.scheduleRefresh(150L)
+                                refreshGroupImmediately(param.thisObject, username, type)
                             } catch (t: Throwable) {
                                 HookTrace.error("$TAG onZConversationChange error: ${HookTrace.describeThrowable(t)}")
                             }
@@ -471,15 +503,9 @@ object VirtualConversationHook {
 
                         HookTrace.debug { "$TAG eu5.m.m notify: type=$type user=$username" }
 
-                        // 用官方 zt5.e.h(username) 实时取这条群会话最新的官方 a0（含格式化好的最新摘要/时间），
-                        // 先把群聊快照更新掉，二级页面刷新时才能拿到最新预览，而不是等主列表重载
-                        refreshSingleChatRoom(param.thisObject, username, type)
-
                         // 群聊的增量通知不交给官方处理，避免单个群聊又被塞回主列表
                         param.result = null
-                        scheduleFullRefresh()
-                        // 二级页面（群助手）正开着的话也尽快刷新最新消息预览
-                        ChatRoomActivityHook.scheduleRefresh(150L)
+                        dispatchGroupConversationNotify(param.thisObject, username, type)
                     } catch (t: Throwable) {
                         HookTrace.error("$TAG onRecyclerConversationChange error: ${HookTrace.describeThrowable(t)}")
                     }
@@ -806,25 +832,61 @@ object VirtualConversationHook {
     }
 
     /**
+     * 国内版 8.0.8x 的 RecyclerView 热路径：eu5.m.m 的 type=2/3/4 按 username 合并到 100ms 窗口；
+     * type=5（删除）立即执行，先移除该群尚未执行的合并任务，避免旧更新覆盖删除。
+     */
+    private fun dispatchGroupConversationNotify(dataSource: Any?, username: String, type: Int) {
+        if (type == 5) {
+            synchronized(pendingNotifyLock) {
+                pendingConversationNotifies.remove(username)
+            }
+            refreshGroupImmediately(dataSource, username, type)
+            return
+        }
+        val (pendingCount, shouldSchedule) = synchronized(pendingNotifyLock) {
+            pendingConversationNotifies[username] = PendingConversationNotify(dataSource, type)
+            val schedule = !notifyFlushScheduled
+            if (schedule) notifyFlushScheduled = true
+            pendingConversationNotifies.size to schedule
+        }
+        HookTrace.debug { "$TAG eu5.m.m notify queued type=$type user=$username pending=$pendingCount" }
+        if (shouldSchedule) {
+            mainHandler.postDelayed(notifyFlushRunnable, NOTIFY_COALESCE_DELAY_MS)
+        }
+    }
+
+    /**
+     * 非合并路径（旧版 zt5.z.m、删除事件 type=5）：单群立即刷新，同样只在发生变化时失效一次缓存。
+     */
+    private fun refreshGroupImmediately(dataSource: Any?, username: String, type: Int) {
+        if (refreshSingleChatRoom(dataSource, username, type)) {
+            com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
+            scheduleFullRefresh()
+            ChatRoomActivityHook.scheduleRefresh(150L)
+        }
+    }
+
+    /**
      * 某个群聊会话发生变更（收到新消息等）时，不等 LauncherUI 主列表整表重载，
      * 先用官方数据源的 h(username) 实时构建这条群聊最新的官方 a0（官方已经把摘要处理成昵称/小程序名等文案），
      * 更新到快照里，二级页面随即刷新就能显示最新消息预览。
+     * 返回 true 表示需要刷新主列表/二级页；返回 false 表示会话内容与旧快照完全一致，可安全跳过。
      * 删除类事件（type=5 等）h() 可能返回 null，保留旧快照不影响（群聊还在 DB 里才会被二级页列出）。
      */
-    private fun refreshSingleChatRoom(dataSource: Any?, username: String, type: Int) {
+    private fun refreshSingleChatRoom(dataSource: Any?, username: String, type: Int): Boolean {
         try {
-            if (dataSource == null) return
+            if (dataSource == null) return true
             val fresh = try {
                 XposedHelpers.callMethod(dataSource, "h", username)
             } catch (t: Throwable) {
                 HookTrace.error("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
-                return
+                return true
             }
             if (fresh == null) {
                 HookTrace.debug { "$TAG refreshSingleChatRoom: h($username) null type=$type" }
-                return
+                return true
             }
-            val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
+            val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return true
             val parentRef = getParentRef(conv)
             val foldStatus = getFoldStatus()
             val pinned = isPinned(conv)
@@ -840,18 +902,22 @@ object VirtualConversationHook {
                     synchronized(snapshotLock) { chatRoomSnapshot = buildSortedSnapshotLocked() }
                     ChatRoomActivityHook.scheduleRefresh(150L)
                 }
-                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type parentRef=$parentRef pinned=$pinned foldStatus=$foldStatus" }
-                return
+                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type parentRef=$parentRef pinned=$pinned foldStatus=$foldStatus removed=$removed" }
+                // 已经折叠且本来就不在群助手快照中时无需再触发 DB 刷新/主列表刷新
+                return removed
             }
             val model = buildChatInfoModel(fresh, conv)
             val previous = synchronized(snapshotLock) { snapshotMap[username] }
+            if (previous != null && isSameDisplayModel(previous, model)) {
+                HookTrace.debug { "$TAG refreshSingleChatRoom unchanged type=$type user=$username" }
+                return false
+            }
             val previousUnread = previous?.unReadCount ?: 0
             val previousTime = previous?.field_conversationTime ?: 0L
             synchronized(snapshotLock) {
                 snapshotMap[username] = model
                 chatRoomSnapshot = buildSortedSnapshotLocked()
             }
-            com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
             if (virtualEntryHidden && (model.unReadCount > previousUnread || model.field_conversationTime > previousTime)) {
                 virtualEntryHidden = false
                 HookTrace.debug { "$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}" }
@@ -861,9 +927,28 @@ object VirtualConversationHook {
                 "$TAG refreshSingleChatRoom ok type=$type user=$username " +
                         "content=${model.content.take(60)} time=${model.conversationTime}"
             }
+            return true
         } catch (t: Throwable) {
             HookTrace.error("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
+            return true
         }
+    }
+
+    private fun isSameDisplayModel(previous: ChatInfoModel, current: ChatInfoModel): Boolean {
+        return previous.field_username.toString() == current.field_username.toString() &&
+                previous.field_nickname.toString() == current.field_nickname.toString() &&
+                previous.nickname == current.nickname &&
+                previous.field_content.toString() == current.field_content.toString() &&
+                previous.content == current.content &&
+                previous.field_conversationTime == current.field_conversationTime &&
+                previous.conversationTime == current.conversationTime &&
+                previous.field_unReadCount == current.field_unReadCount &&
+                previous.unReadCount == current.unReadCount &&
+                previous.field_unReadMuteCount == current.field_unReadMuteCount &&
+                previous.unReadMuteCount == current.unReadMuteCount &&
+                previous.field_flag == current.field_flag &&
+                previous.stickyFlag == current.stickyFlag &&
+                previous.chatRoomMuteFlag == current.chatRoomMuteFlag
     }
 
     /**
@@ -1032,6 +1117,8 @@ object VirtualConversationHook {
             }
             purgeFoldedFromSnapshot(foldedGroups)
             val foldStatus = getFoldStatus()
+            // 折叠关系变化会让 SQL 查询结果变化，清一次 MessageFactory 缓存确保二级页重新查 DB
+            com.zdy.project.wechat_chatroom_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
             HookTrace.debug {
                 "$TAG fold batch notify names=${names.size} groups=${foldedGroups.size} foldStatus=$foldStatus " +
                         "sample=${names.take(3).joinToString(",")}"

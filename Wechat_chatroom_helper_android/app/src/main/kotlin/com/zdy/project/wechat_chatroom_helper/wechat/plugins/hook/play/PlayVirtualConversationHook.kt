@@ -92,6 +92,60 @@ object PlayVirtualConversationHook {
     @Volatile
     private var pendingRefresh: Runnable? = null
 
+    /**
+     * 会话变更通知去重：同一个群在 100ms 窗口内连续收到多条 type=2/3/4 通知时只合并刷新一次，
+     * 窗口结束时再通过官方 h(username) 读取最新会话状态，避免丢最新未读/摘要。
+     */
+    private const val NOTIFY_COALESCE_DELAY_MS = 100L
+
+    private class PendingConversationNotify(val dataSource: Any?, val type: Int)
+
+    private val pendingNotifyLock = Any()
+    private val pendingConversationNotifies = LinkedHashMap<String, PendingConversationNotify>()
+    private var notifyFlushScheduled = false
+
+    /**
+     * Play 版专属：官方 storage.m4.h/i 会连续多次写入同一个会话，随之触发多条通知。
+     * 这里缓存每个群最近一次已应用到群助手快照的完整展示状态（官方 a0 展示字段 + 会话存储字段），
+     * 后续通知如果读到的状态完全一致，就不再重新构造 ChatInfoModel、不重建快照、不刷新 UI。
+     */
+    private data class PlayDisplayState(
+            val parentRef: String,
+            val foldStatus: Int,
+            val flag: Long,
+            val attr: Int,
+            val unread: Int,
+            val time: Long,
+            val name: String,
+            val content: String,
+            val timeText: String,
+            val displayType: Int?,
+            val muted: Boolean
+    )
+
+    private val playStateLock = Any()
+    private val lastPlayDisplayStates = LinkedHashMap<String, PlayDisplayState>()
+
+    private val notifyFlushRunnable = Runnable {
+        val jobs = synchronized(pendingNotifyLock) {
+            val snapshot = pendingConversationNotifies.entries.map { it.key to it.value }
+            pendingConversationNotifies.clear()
+            notifyFlushScheduled = false
+            snapshot
+        }
+        HookTrace.debug { "$TAG notify flush jobs=${jobs.size} users=${jobs.joinToString(",") { it.first }}" }
+        var refreshNeeded = false
+        for ((username, job) in jobs) {
+            if (refreshSingleChatRoom(job.dataSource, username, job.type)) {
+                refreshNeeded = true
+            }
+        }
+        if (refreshNeeded) {
+            scheduleFullRefresh()
+            PlayChatRoomActivityHook.scheduleRefresh(150L)
+        }
+    }
+
     @Volatile
     private var recyclerAdapter: Any? = null
 
@@ -158,7 +212,11 @@ object PlayVirtualConversationHook {
         hookConversationClick()
         hookVirtualEntryAvatar()
         hookMainLongPressMenu()
-        hookFoldDiagnostics()
+        // Play 版折叠诊断 Hook（SingleChatInfoUI / parentRefSet / ij5.x / m4.k/h/i）只用于排查，
+        // release 不安装，避免每次 m4.h/i 写入都执行额外反射与折叠状态读取。
+        if (HookTrace.isDebug) {
+            hookFoldDiagnostics()
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -395,14 +453,14 @@ object PlayVirtualConversationHook {
 
         XposedHelpers.setObjectField(result, FIELD_O0_LIST, kept)
 
-        val foldDb = getMessageFoldSnapshot()
+        val foldDb = if (HookTrace.isDebug) getMessageFoldSnapshot() else null
         val targetMissing = diagnosticTargetUsername?.let { it.isNotEmpty() && !targetSeenInRaw } ?: false
         HookTrace.debug {
             "$TAG inject: call=$callNo source=$sourceName raw=${rawList.size} " +
                     "removed=$removedCount kept=${kept.size} folded=${foldedInRaw.size} " +
                     "foldStatus=$foldStatus detail=${foldInfo.detail} foldPseudoInRaw=$foldPseudoInRaw " +
                     "pinnedGroups=$pinnedGroupCount parentRefGroups=$parentRefGroupCount attr2Groups=$attrFlag2GroupCount " +
-                    "foldDbCount=${foldDb.first} foldDb=${foldDb.second} target=${diagnosticTargetUsername ?: "-"} targetMissing=$targetMissing " +
+                    "foldDbCount=${foldDb?.first ?: -1} foldDb=${foldDb?.second ?: ""} target=${diagnosticTargetUsername ?: "-"} targetMissing=$targetMissing " +
                     "firstPage=$isFirstPage template=${template != null} preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread"
         }
         if (callNo <= 2 && snapshot.isNotEmpty()) {
@@ -610,31 +668,57 @@ object PlayVirtualConversationHook {
             if (isWhiteList(username)) return
 
             HookTrace.debug { "$TAG notify: type=$type user=$username source=${dataSource?.javaClass?.name}" }
-            refreshSingleChatRoom(dataSource, username, type)
 
             // 群聊的增量更新不交给官方处理，避免单个群聊又被塞回主列表
             param.result = null
-            scheduleFullRefresh()
-            PlayChatRoomActivityHook.scheduleRefresh(150L)
+            dispatchGroupConversationNotify(dataSource, username, type)
         } catch (t: Throwable) {
             HookTrace.error("$TAG handleConversationNotify error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
-    private fun refreshSingleChatRoom(dataSource: Any?, username: String, type: Int) {
+    /**
+     * 会话变更通知分流：
+     * - type=2/3/4（新增/更新）按 username 合并到 100ms 窗口，窗口结束时读取最新会话状态刷新一次；
+     * - type=5（删除）立即执行，先移除该群尚未执行的合并任务，避免旧更新覆盖删除。
+     */
+    private fun dispatchGroupConversationNotify(dataSource: Any?, username: String, type: Int) {
+        if (type == 5) {
+            synchronized(pendingNotifyLock) {
+                pendingConversationNotifies.remove(username)
+            }
+            if (refreshSingleChatRoom(dataSource, username, type)) {
+                scheduleFullRefresh()
+                PlayChatRoomActivityHook.scheduleRefresh(150L)
+            }
+            return
+        }
+        val (pendingCount, shouldSchedule) = synchronized(pendingNotifyLock) {
+            pendingConversationNotifies[username] = PendingConversationNotify(dataSource, type)
+            val schedule = !notifyFlushScheduled
+            if (schedule) notifyFlushScheduled = true
+            pendingConversationNotifies.size to schedule
+        }
+        HookTrace.debug { "$TAG notify queued type=$type user=$username pending=$pendingCount" }
+        if (shouldSchedule) {
+            mainHandler.postDelayed(notifyFlushRunnable, NOTIFY_COALESCE_DELAY_MS)
+        }
+    }
+
+    private fun refreshSingleChatRoom(dataSource: Any?, username: String, type: Int): Boolean {
         try {
-            if (dataSource == null) return
+            if (dataSource == null) return true
             val fresh = try {
                 XposedHelpers.callMethod(dataSource, "h", username)
             } catch (t: Throwable) {
                 HookTrace.error("$TAG refreshSingleChatRoom h() error: ${HookTrace.describeThrowable(t)}")
-                return
+                return true
             }
             if (fresh == null) {
                 HookTrace.debug { "$TAG refreshSingleChatRoom: h($username) null type=$type" }
-                return
+                return true
             }
-            val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return
+            val conv = XposedHelpers.getObjectField(fresh, FIELD_A0_CONV) ?: return true
             val parentRef = getParentRef(conv)
             val foldInfo = getFoldStatusSnapshot()
             val foldStatus = foldInfo.status
@@ -645,30 +729,53 @@ object PlayVirtualConversationHook {
                 removeFoldedUsername(username)
             }
             val folded = isFoldedGroup(username, conv, foldStatus)
-            val foldDb = getMessageFoldSnapshot()
+            val foldDb = if (HookTrace.isDebug) getMessageFoldSnapshot() else null
             HookTrace.debug {
                 "$TAG refreshSingleChatRoom state type=$type ${formatConvState(conv)} " +
                         "folded=$folded foldStatus=$foldStatus detail=${foldInfo.detail} " +
-                        "foldDbCount=${foldDb.first} foldDb=${foldDb.second}"
+                        "foldDbCount=${foldDb?.first ?: -1} foldDb=${foldDb?.second ?: ""}"
             }
             if (folded) {
                 val removed = synchronized(snapshotLock) { snapshotMap.remove(username) != null }
                 if (removed) {
                     synchronized(snapshotLock) { chatRoomSnapshot = buildSortedSnapshotLocked() }
+                    synchronized(playStateLock) { lastPlayDisplayStates.remove(username) }
                     PlayChatRoomActivityHook.scheduleRefresh(150L)
                 }
-                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type" }
-                return
+                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type removed=$removed" }
+                // 折叠群本来就不在群助手快照里时，后续 m4 写入/通知不再触发任何群助手刷新
+                return removed
             }
             val displayType = getUnreadDisplayType(conv)
-            val model = buildChatInfoModel(fresh, conv, displayType)
+            val currentState = buildPlayDisplayState(username, fresh, conv, parentRef, foldStatus, displayType)
             val previous = synchronized(snapshotLock) { snapshotMap[username] }
-            val previousUnread = previous?.unReadCount ?: 0
-            val previousTime = previous?.field_conversationTime ?: 0L
+            val previousState = synchronized(playStateLock) { lastPlayDisplayStates[username] }
+            if (previous != null && previousState == currentState) {
+                HookTrace.debug { "$TAG refreshSingleChatRoom play-state unchanged type=$type user=$username" }
+                return false
+            }
+            val model = buildChatInfoModel(fresh, conv, displayType, currentState.muted)
+            if (previous != null && isSameDisplayModel(previous, model)) {
+                synchronized(playStateLock) { lastPlayDisplayStates[username] = currentState }
+                HookTrace.debug { "$TAG refreshSingleChatRoom unchanged type=$type user=$username" }
+                return false
+            }
             synchronized(snapshotLock) {
                 snapshotMap[username] = model
                 chatRoomSnapshot = buildSortedSnapshotLocked()
             }
+            synchronized(playStateLock) {
+                lastPlayDisplayStates[username] = currentState
+                if (lastPlayDisplayStates.size > 500) {
+                    val it = lastPlayDisplayStates.entries.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+            }
+            val previousUnread = previous?.unReadCount ?: 0
+            val previousTime = previous?.field_conversationTime ?: 0L
             if (virtualEntryHidden && (model.unReadCount > previousUnread || model.field_conversationTime > previousTime)) {
                 virtualEntryHidden = false
                 HookTrace.debug { "$TAG virtual entry restored by new group message user=$username unread=${model.unReadCount}" }
@@ -678,9 +785,62 @@ object PlayVirtualConversationHook {
                 "$TAG refreshSingleChatRoom ok type=$type user=$username " +
                         "content=${model.content.take(60)} time=${model.conversationTime}"
             }
+            return true
         } catch (t: Throwable) {
             HookTrace.error("$TAG refreshSingleChatRoom error: ${HookTrace.describeThrowable(t)}")
+            return true
         }
+    }
+
+    private fun buildPlayDisplayState(
+            username: String,
+            item: Any,
+            conv: Any,
+            parentRef: String?,
+            foldStatus: Int,
+            displayType: Int?
+    ): PlayDisplayState {
+        val displayName = (XposedHelpers.getObjectField(item, FIELD_A0_NAME_SEQ) as? CharSequence)?.toString()
+                ?: (XposedHelpers.getObjectField(item, FIELD_A0_NAME_STR) as? String)
+                ?: ""
+        val content = (XposedHelpers.getObjectField(item, FIELD_A0_CONTENT) as? CharSequence)?.toString() ?: ""
+        val timeText = (XposedHelpers.getObjectField(item, FIELD_A0_TIME) as? CharSequence)?.toString() ?: ""
+        val unread = getUnread(conv)
+        val muted = if (unread > 0 && displayType != null) {
+            displayType != 2
+        } else {
+            isConversationMuted(username)
+        }
+        return PlayDisplayState(
+                parentRef = parentRef ?: "",
+                foldStatus = foldStatus,
+                flag = getFlag(conv),
+                attr = getAttrFlag(conv),
+                unread = unread,
+                time = getConversationTime(conv),
+                name = displayName,
+                content = content,
+                timeText = timeText,
+                displayType = displayType,
+                muted = muted
+        )
+    }
+
+    private fun isSameDisplayModel(previous: ChatInfoModel, current: ChatInfoModel): Boolean {
+        return previous.field_username.toString() == current.field_username.toString() &&
+                previous.field_nickname.toString() == current.field_nickname.toString() &&
+                previous.nickname == current.nickname &&
+                previous.field_content.toString() == current.field_content.toString() &&
+                previous.content == current.content &&
+                previous.field_conversationTime == current.field_conversationTime &&
+                previous.conversationTime == current.conversationTime &&
+                previous.field_unReadCount == current.field_unReadCount &&
+                previous.unReadCount == current.unReadCount &&
+                previous.field_unReadMuteCount == current.field_unReadMuteCount &&
+                previous.unReadMuteCount == current.unReadMuteCount &&
+                previous.field_flag == current.field_flag &&
+                previous.stickyFlag == current.stickyFlag &&
+                previous.chatRoomMuteFlag == current.chatRoomMuteFlag
     }
 
     // ---------------------------------------------------------------------
@@ -995,7 +1155,7 @@ object PlayVirtualConversationHook {
         }
     }
 
-    private fun buildChatInfoModel(item: Any, conv: Any, displayType: Int?): ChatInfoModel {
+    private fun buildChatInfoModel(item: Any, conv: Any, displayType: Int?, mutedOverride: Boolean? = null): ChatInfoModel {
         val displayName = (XposedHelpers.getObjectField(item, FIELD_A0_NAME_SEQ) as? CharSequence)
                 ?: (XposedHelpers.getObjectField(item, FIELD_A0_NAME_STR) as? String)
                 ?: ""
@@ -1022,7 +1182,7 @@ object PlayVirtualConversationHook {
             stickyFlag = if ((flagValue and CONVERSATION_FLAG_PINNED) != 0L) 1L else 0L
             // 二级页面适配器：true=正常群显示未读数字，false=免打扰群显示免打扰图标+红点。
             // c4.b 在未读为 0 时统一返回 0，不能拿它判断“是否免打扰”，所以无未读时单独查联系人免打扰状态。
-            val muted = if (unread > 0 && displayType != null) {
+            val muted = mutedOverride ?: if (unread > 0 && displayType != null) {
                 displayType != 2
             } else {
                 isConversationMuted(userName)
@@ -1472,6 +1632,9 @@ object PlayVirtualConversationHook {
             synchronized(foldedLock) {
                 foldedGroupUsernames.clear()
                 foldedGroupUsernames.addAll(foldedGroups)
+            }
+            synchronized(playStateLock) {
+                names.forEach { lastPlayDisplayStates.remove(it) }
             }
             purgeFoldedFromSnapshot(foldedGroups)
             val foldStatus = getFoldStatus()

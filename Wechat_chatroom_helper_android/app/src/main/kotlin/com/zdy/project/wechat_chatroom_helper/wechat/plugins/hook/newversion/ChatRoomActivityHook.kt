@@ -130,8 +130,9 @@ object ChatRoomActivityHook {
             try {
                 if (!rv.isAttachedToWindow) return@post
                 if (activeRecyclerView !== rv || activeAdapter !== adapter) return@post
-                // 强制取最新数据：新消息到达时主列表快照刚更新，不能命中旧缓存
-                val data = MessageFactory.getSpecChatRoom(true)
+                // 通知批处理已主动失效 MessageFactory 短缓存；这里用非强制模式查询，
+                // 真正有变更时查一次 DB，随后 800ms 内的重复 UI 刷新直接复用新缓存。
+                val data = MessageFactory.getSpecChatRoom(false)
                 adapter.data = data
                 adapter.notifyDataSetChanged()
                 HookTrace.debug { "$TAG refreshIfActive ok size=${data.size}" }
