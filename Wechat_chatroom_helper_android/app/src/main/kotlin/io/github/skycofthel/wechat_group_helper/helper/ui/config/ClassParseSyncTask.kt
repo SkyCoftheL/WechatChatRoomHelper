@@ -24,7 +24,7 @@ import io.github.skycofthel.wechat_group_helper.wechat.plugins.WechatVariantDete
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.classparser.WXClassParser
 import dalvik.system.DexClassLoader
 import net.dongliu.apk.parser.ApkFile
-import ui.MyApplication
+import io.github.skycofthel.wechat_group_helper.helper.MyApplication
 import java.io.File
 import java.lang.ref.WeakReference
 import java.lang.reflect.AnnotatedElement

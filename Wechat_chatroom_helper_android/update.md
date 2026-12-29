@@ -126,3 +126,6 @@ versionName "2.0.0"
 
 61. 将模块 applicationId / namespace 从 com.zdy.project.wechat_chatroom_helper 改为 io.github.skycofthel.wechat_group_helper；java/kotlin 源码目录、所有 package/import/全限定引用、AndroidManifest 组件名与 assets/xposed_init 入口同步迁移；debug 安装包随之为 io.github.skycofthel.wechat_group_helper.debug。
 62. 内部自定义 extra 键名从 wechat_chatroom_helper_group_assistant_page 改为 wechat_group_helper_group_assistant_page；xposedscope 仍为 com.tencent.mm，外部配置目录 /Documents/WechatChatroomHelper 保持不变。版本号维持 2.1.10 / versionCode 80，同时编译 release 与 debug 两个 APK。
+63. 修复 LSPosed 作用域页不显示推荐应用的问题：在 AndroidManifest.xml 的 application 下补充 meta-data xposedscope 指向 @array/xposedscope。LSPosed 不会自动扫描 res/values/arrays.xml，必须通过该 meta-data 声明；arrays.xml 资源本身在释放包和调试包中均已包含 com.tencent.mm。
+
+64. 全量重构扫描修复：MyApplication 从遗留包 ui 迁移到 io.github.skycofthel.wechat_group_helper.helper（同步 5 处 import 与 Manifest），FunctionSettingActivity 的桌面别名组件名改用 Constants.LAUNCHER_ALIAS，修复 debug 包 applicationIdSuffix 导致 ComponentName 指向不存在组件的问题。

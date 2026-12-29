@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import ui.MyApplication
+import io.github.skycofthel.wechat_group_helper.helper.MyApplication
 
 class NewConfigViewModel(
     private val classParserRepository: ClassParserRepository

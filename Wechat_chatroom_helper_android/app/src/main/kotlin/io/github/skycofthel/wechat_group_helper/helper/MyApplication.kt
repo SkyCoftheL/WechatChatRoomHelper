@@ -1,8 +1,7 @@
-package ui
+package io.github.skycofthel.wechat_group_helper.helper
 
 import android.app.Application
 import android.content.pm.PackageManager
-import io.github.skycofthel.wechat_group_helper.helper.myAppModules
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
 import org.koin.core.context.GlobalContext.startKoin

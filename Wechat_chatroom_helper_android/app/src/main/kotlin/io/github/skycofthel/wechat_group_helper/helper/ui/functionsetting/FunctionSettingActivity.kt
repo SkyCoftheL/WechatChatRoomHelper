@@ -9,6 +9,7 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.skycofthel.wechat_group_helper.Constants
 import io.github.skycofthel.wechat_group_helper.R
 import io.github.skycofthel.wechat_group_helper.helper.ui.BaseActivity
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
@@ -115,7 +116,7 @@ class FunctionSettingActivity : BaseActivity() {
 
     private fun showHideLauncherIcon(show: Boolean) {
         val p = packageManager
-        val componentName = ComponentName(this, "$packageName.LauncherDelegate")
+        val componentName = ComponentName(this, Constants.LAUNCHER_ALIAS)
         p.setComponentEnabledSetting(componentName,
                 if (show) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,

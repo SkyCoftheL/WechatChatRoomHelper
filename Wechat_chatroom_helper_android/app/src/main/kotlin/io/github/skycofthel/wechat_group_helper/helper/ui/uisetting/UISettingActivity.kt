@@ -11,7 +11,7 @@ import io.github.skycofthel.wechat_group_helper.R
 import io.github.skycofthel.wechat_group_helper.helper.utils.ActivityUtils
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
 import io.github.skycofthel.wechat_group_helper.io.WechatJsonUtils
-import ui.MyApplication
+import io.github.skycofthel.wechat_group_helper.helper.MyApplication
 
 /**
  * UiSetting Activity

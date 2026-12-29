@@ -9,6 +9,7 @@ import android.graphics.Color
 object Constants {
 
     val WECHAT_PACKAGE_NAME = "com.tencent.mm"
+    const val LAUNCHER_ALIAS = "io.github.skycofthel.wechat_group_helper.LauncherDelegate"
 
 
     var defaultValue: DefaultValue = DefaultValue(true)

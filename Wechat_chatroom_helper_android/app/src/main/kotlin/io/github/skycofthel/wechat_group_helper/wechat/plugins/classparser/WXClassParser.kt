@@ -8,7 +8,7 @@ import android.widget.ImageView
 import io.github.skycofthel.wechat_group_helper.Constants
 import io.github.skycofthel.wechat_group_helper.LogUtils
 import io.github.skycofthel.wechat_group_helper.utils.DeviceUtils
-import ui.MyApplication
+import io.github.skycofthel.wechat_group_helper.helper.MyApplication
 import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
 

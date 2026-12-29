@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
-import ui.MyApplication
+import io.github.skycofthel.wechat_group_helper.helper.MyApplication
 
 /**
  * Created by zhudo on 2017/12/2.
