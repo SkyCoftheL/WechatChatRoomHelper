@@ -121,3 +121,8 @@ versionName "2.0.0"
 58. Play 版折叠诊断 Hook（SingleChatInfoUI、parentRef.setter、ij5.x、m4.k/h/i）仅在 debug 构建安装，release 不再因每次 m4.h/i 写入执行诊断反射和折叠状态读取。
 59. Play 版围绕 m4.h/i 重复写入与内存快照优化：缓存每个群最近一次应用的完整展示状态（官方 a0 名称/摘要/时间 + parentRef/foldStatus/flag/attr/未读数/免打扰状态），后续通知读到完全一致状态时直接跳过快照重建与刷新；已折叠且不在群助手快照中的群重复通知直接短路，不再触发主列表/二级页刷新。
 60. 版本号改为 2.1.10，versionCode 改为 80，并同时编译交付 release 与 debug 两个 APK。
+
+2026-12-29 追加：包名与源码路径全量迁移
+
+61. 将模块 applicationId / namespace 从 com.zdy.project.wechat_chatroom_helper 改为 io.github.skycofthel.wechat_group_helper；java/kotlin 源码目录、所有 package/import/全限定引用、AndroidManifest 组件名与 assets/xposed_init 入口同步迁移；debug 安装包随之为 io.github.skycofthel.wechat_group_helper.debug。
+62. 内部自定义 extra 键名从 wechat_chatroom_helper_group_assistant_page 改为 wechat_group_helper_group_assistant_page；xposedscope 仍为 com.tencent.mm，外部配置目录 /Documents/WechatChatroomHelper 保持不变。版本号维持 2.1.10 / versionCode 80，同时编译 release 与 debug 两个 APK。

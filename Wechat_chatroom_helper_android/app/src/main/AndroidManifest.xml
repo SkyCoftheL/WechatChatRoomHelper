@@ -34,7 +34,7 @@
         tools:ignore="GoogleAppIndexingWarning">
 
         <activity-alias
-            android:name="com.zdy.project.wechat_chatroom_helper.LauncherDelegate"
+            android:name="io.github.skycofthel.wechat_group_helper.LauncherDelegate"
             android:enabled="true"
             android:exported="true"
             android:targetActivity=".helper.ui.main.MainActivity">
@@ -57,7 +57,7 @@
         </activity>
 
         <activity
-            android:name="com.zdy.project.wechat_chatroom_helper.helper.ui.uisetting.UISettingActivity"
+            android:name="io.github.skycofthel.wechat_group_helper.helper.ui.uisetting.UISettingActivity"
             android:exported="false"
             android:label="@string/title_ui_setting_string" />
 
