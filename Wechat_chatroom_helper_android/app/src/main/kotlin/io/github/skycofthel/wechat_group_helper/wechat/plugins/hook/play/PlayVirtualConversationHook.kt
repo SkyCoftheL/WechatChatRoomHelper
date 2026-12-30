@@ -318,15 +318,12 @@ object PlayVirtualConversationHook {
                 continue
             }
             val parentRef = rawParentRef
-            val pinned = isPinned(conv)
-            if (isFoldedParentRef(parentRef)) {
-                addFoldedUsername(username)
-            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
-                // 展开态官方会清空 parentRef；仍置顶的群聊才是官方折叠区里的会话。
-                // 取消置顶/取消折叠后这里会把缓存名单里的旧记录清掉，避免群聊回不来。
-                removeFoldedUsername(username)
-            }
-            if (isFoldedGroup(username, conv, foldStatus)) {
+            val folded = isFoldedGroup(username, conv, foldStatus)
+            // 只缓存真正位于官方折叠区或启用了“折叠该聊天”的群聊。
+            // foldStatus=65536 时 parentRef=message_fold 只是官方 m4.i(conv,false) 对“置顶且无未读”会话的存储状态，
+            // 不能当作折叠群，否则置顶群会被从群助手移除并留在首页。
+            if (folded) addFoldedUsername(username) else removeFoldedUsername(username)
+            if (folded) {
                 foldedInRaw.add(username)
                 // 已折叠的群聊交给微信官方「折叠的聊天」区域显示，不能再收进群助手
                 kept.add(item)
@@ -723,12 +720,8 @@ object PlayVirtualConversationHook {
             val foldInfo = getFoldStatusSnapshot()
             val foldStatus = foldInfo.status
             val pinned = isPinned(conv)
-            if (isFoldedParentRef(parentRef)) {
-                addFoldedUsername(username)
-            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
-                removeFoldedUsername(username)
-            }
             val folded = isFoldedGroup(username, conv, foldStatus)
+            if (folded) addFoldedUsername(username) else removeFoldedUsername(username)
             val foldDb = if (HookTrace.isDebug) getMessageFoldSnapshot() else null
             HookTrace.debug {
                 "$TAG refreshSingleChatRoom state type=$type ${formatConvState(conv)} " +
@@ -1598,9 +1591,6 @@ object PlayVirtualConversationHook {
         }
     }
 
-    private fun isFoldedUsername(username: String): Boolean =
-            synchronized(foldedLock) { foldedGroupUsernames.contains(username) }
-
     private fun addFoldedUsername(username: String) {
         if (username.isEmpty()) return
         synchronized(foldedLock) { foldedGroupUsernames.add(username) }
@@ -1615,32 +1605,51 @@ object PlayVirtualConversationHook {
             parentRef == FOLD_PARENT_REF || parentRef == CONV_BOX_PARENT_REF
 
     private fun isFoldedGroup(username: String, conv: Any?, foldStatus: Int): Boolean {
-        val parentRef = conv?.let { getParentRef(it) }
-        if (isFoldedParentRef(parentRef)) return true
+        if (conv == null) return false
+        val parentRef = getParentRef(conv)
+        // “消息免打扰 -> 折叠该聊天”会写 conversationboxservice，且 foldStatus 仍可能是 65536，
+        // 这是用户明确折叠的群聊，任何折叠状态下都按已折叠处理。
+        if (parentRef == CONV_BOX_PARENT_REF) return true
+        // 官方 m4.O() 在 foldStatus=65536/262144 时会把 message_fold 当作主列表普通会话查询；
+        // 官方 m4.H(conv) 也只有在 foldStatus != 65536 且会话置顶时才返回 true。
+        // foldStatus=65536 表示官方折叠区未启用，此时 parentRef=message_fold 只是官方
+        // m4.i(conv,false) 对“置顶且未读为 0”会话的存储维护，不能据此把置顶群移出群助手。
         if (foldStatus == FOLD_STATUS_OFF) return false
-        // 微信官方折叠区在展开态会清空 parentRef，但「折叠该聊天」的群聊仍保留置顶 flag，
-        // 官方 C()/m4.H()/performAllCollapse() 都是按置顶 flag 判定折叠成员，这里保持一致。
-        if (conv != null && isPinned(conv)) return true
-        return isFoldedUsername(username)
+        // 折叠区启用时官方按置顶 flag 判定折叠成员（m4.J + foldStatus != 65536），
+        // 展开态即使 parentRef 被清空，置顶群仍属于官方折叠区。
+        return isPinned(conv)
     }
 
     private fun handleFoldBatchNotify(payload: String) {
         try {
             val names = payload.split(';').map { it.trim() }.filter { it.isNotEmpty() }
             if (names.isEmpty()) return
-            val foldedGroups = names.filter { isGroupUsername(it) && !isWhiteList(it) }
-            synchronized(foldedLock) {
-                foldedGroupUsernames.clear()
-                foldedGroupUsernames.addAll(foldedGroups)
+            val groupNames = names.filter { isGroupUsername(it) && !isWhiteList(it) }
+            val foldInfo = getFoldStatusSnapshot()
+            val foldedGroups = ArrayList<String>()
+            // type=8 的 payload 只是本次批量更新 parentRef 的 username 名单，既可能是折叠也可能是展开/清空，
+            // 不能再把名单里的群聊无条件当作折叠群。逐个回查官方会话存储，按官方当前状态重新判定。
+            for (name in groupNames) {
+                val conv = queryConversation(name)
+                if (conv == null) {
+                    removeFoldedUsername(name)
+                    continue
+                }
+                val folded = isFoldedGroup(name, conv, foldInfo.status)
+                if (folded) {
+                    addFoldedUsername(name)
+                    foldedGroups.add(name)
+                } else {
+                    removeFoldedUsername(name)
+                }
             }
             synchronized(playStateLock) {
                 names.forEach { lastPlayDisplayStates.remove(it) }
             }
             purgeFoldedFromSnapshot(foldedGroups)
-            val foldStatus = getFoldStatus()
             HookTrace.debug {
-                "$TAG fold batch notify names=${names.size} groups=${foldedGroups.size} foldStatus=$foldStatus " +
-                        "sample=${names.take(3).joinToString(",")}"
+                "$TAG fold batch notify names=${names.size} groups=${groupNames.size} folded=${foldedGroups.size} " +
+                        "foldStatus=${foldInfo.status} detail=${foldInfo.detail} sample=${names.take(3).joinToString(",")}"
             }
             // 等官方完成折叠/展开动画后整表重载，确保主列表和群助手入口摘要同步刷新
             scheduleFullRefresh()

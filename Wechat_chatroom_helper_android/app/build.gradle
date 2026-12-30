@@ -23,8 +23,8 @@ android {
         applicationId "io.github.skycofthel.wechat_group_helper"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.sdkVersion
-        versionCode 80
-        versionName "2.1.10"
+        versionCode 81
+        versionName "2.1.11"
     }
 
     buildTypes {
@@ -38,7 +38,6 @@ android {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             signingConfig signingConfigs.release
-            applicationIdSuffix ".debug"
         }
     }
     sourceSets {

@@ -14,13 +14,23 @@ import java.nio.ByteBuffer
 
 object MessageFactory {
 
-    private const val SqlForGetAllChatRoom = "select unReadCount, status, isSend, flag, conversationTime, rcontact.usernameFlag, " +
-            "rconversation.username, rcontact.nickname, rcontact.lvbuff, content, msgType, digest, digestUser, attrflag, editingMsg, " +
-            "atCount, unReadMuteCount, UnReadInvite from rconversation, rcontact " +
-            "where rcontact.username = rconversation.username " +
-            "and rconversation.username like '%chatroom' " +
-            "and ( parentRef is null  or parentRef = '' )  " +
-            "order by flag desc"
+    private fun buildSqlForGetAllChatRoom(): String {
+        // 官方折叠区未启用（fold_button_status_int_sync=65536）时，
+        // rconversation.parentRef='message_fold' 只是微信对“置顶且未读为 0”会话的存储维护，
+        // 不代表群聊被折叠，必须继续查询出来收入群助手；conversationboxservice 始终排除。
+        val parentRefFilter = if (VirtualConversationHook.isFoldFolderEnabled()) {
+            "and ( parentRef is null or parentRef = '' )"
+        } else {
+            "and ( parentRef is null or parentRef = '' or parentRef = 'message_fold' )"
+        }
+        return "select unReadCount, status, isSend, flag, conversationTime, rcontact.usernameFlag, " +
+                "rconversation.username, rcontact.nickname, rcontact.lvbuff, content, msgType, digest, digestUser, attrflag, editingMsg, " +
+                "atCount, unReadMuteCount, UnReadInvite from rconversation, rcontact " +
+                "where rcontact.username = rconversation.username " +
+                "and rconversation.username like '%chatroom' " +
+                parentRefFilter + " " +
+                "order by flag desc"
+    }
 
     private fun SqlForByUsername(field_username: String) = "select unReadCount, status, flag, isSend, conversationTime, rcontact.usernameFlag, " +
             "rconversation.username, rcontact.nickname, rcontact.lvbuff, content, msgType, digest, digestUser, attrflag, editingMsg, " +
@@ -55,7 +65,7 @@ object MessageFactory {
         // 新版微信（虚拟会话方案）拿不到旧的数据库对象时，直接用从会话列表数据源里摘出来的群聊快照
         val database = MessageHandler.MessageDatabaseObject ?: return VirtualConversationHook.getChatRoomListSnapshot()
         val cursor = try {
-            XposedHelpers.callMethod(database, "rawQuery", SqlForGetAllChatRoom, null) as Cursor
+            XposedHelpers.callMethod(database, "rawQuery", buildSqlForGetAllChatRoom(), null) as Cursor
         } catch (t: Throwable) {
             LogUtils.log("MessageFactory, getAllChatRoom query failed, use snapshot. $t")
             return VirtualConversationHook.getChatRoomListSnapshot()

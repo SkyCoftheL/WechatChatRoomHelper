@@ -598,6 +598,7 @@ object VirtualConversationHook {
         var latestPreview: CharSequence = ""
         var latestPreviewTime = -1L
         var removedCount = 0
+        var ignoredMessageFoldCount = 0
 
         for (item in rawList) {
             if (item == null) continue
@@ -621,15 +622,15 @@ object VirtualConversationHook {
                 continue
             }
             val parentRef = getParentRef(conv)
-            val pinned = isPinned(conv)
-            if (isFoldedParentRef(parentRef)) {
-                addFoldedUsername(username)
-            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
-                // 展开态官方会清空 parentRef；仍置顶的群聊才是官方折叠区里的会话。
-                // 取消置顶/取消折叠后这里会把缓存名单里的旧记录清掉，避免群聊回不来。
-                removeFoldedUsername(username)
+            val folded = isFoldedGroup(username, conv, foldStatus)
+            if (foldStatus == FOLD_STATUS_OFF && parentRef == FOLD_PARENT_REF && isPinned(conv)) {
+                ignoredMessageFoldCount++
             }
-            if (isFoldedGroup(username, conv, foldStatus)) {
+            // 只缓存真正位于官方折叠区或启用了“折叠该聊天”的群聊。
+            // foldStatus=65536 时 parentRef=message_fold 只是官方 n4.j(conv,false) 对“置顶且无未读”会话的存储状态，
+            // 不能当作折叠群，否则置顶群会被从群助手移除并留在首页。
+            if (folded) addFoldedUsername(username) else removeFoldedUsername(username)
+            if (folded) {
                 foldedInRaw.add(username)
                 // 已折叠的群聊交给微信官方「折叠的聊天」区域显示，不能再收进群助手
                 kept.add(item)
@@ -821,7 +822,7 @@ object VirtualConversationHook {
             HookTrace.debug {
                 "$TAG inject: call=$callNo source=${dataSource?.javaClass?.name} raw=${rawList.size} " +
                         "removed=$removedCount kept=${kept.size} folded=${foldedInRaw.size} foldStatus=$foldStatus firstPage=$isFirstPage template=${template != null} " +
-                        "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread"
+                        "preload=$isRecyclerPreload unread=$totalUnread mutedUnread=$mutedUnread ignoredMessageFold=$ignoredMessageFoldCount"
             }
         }
         if (callNo <= 2 && snapshot.isNotEmpty()) {
@@ -890,26 +891,31 @@ object VirtualConversationHook {
             val parentRef = getParentRef(conv)
             val foldStatus = getFoldStatus()
             val pinned = isPinned(conv)
-            if (isFoldedParentRef(parentRef)) {
-                addFoldedUsername(username)
-            } else if (foldStatus == FOLD_STATUS_OFF || !pinned) {
-                removeFoldedUsername(username)
-            }
             val folded = isFoldedGroup(username, conv, foldStatus)
+            val foldReason = when {
+                parentRef == CONV_BOX_PARENT_REF -> "conv_box"
+                folded -> "pinned_in_fold_area"
+                foldStatus == FOLD_STATUS_OFF && parentRef == FOLD_PARENT_REF && pinned -> "ignored_message_fold_off"
+                else -> "normal"
+            }
+            if (folded) addFoldedUsername(username) else removeFoldedUsername(username)
             if (folded) {
                 val removed = synchronized(snapshotLock) { snapshotMap.remove(username) != null }
                 if (removed) {
                     synchronized(snapshotLock) { chatRoomSnapshot = buildSortedSnapshotLocked() }
                     ChatRoomActivityHook.scheduleRefresh(150L)
                 }
-                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type parentRef=$parentRef pinned=$pinned foldStatus=$foldStatus removed=$removed" }
+                HookTrace.debug { "$TAG refreshSingleChatRoom folded, skip group assistant user=$username type=$type parentRef=$parentRef pinned=$pinned foldStatus=$foldStatus foldReason=$foldReason removed=$removed" }
                 // 已经折叠且本来就不在群助手快照中时无需再触发 DB 刷新/主列表刷新
                 return removed
             }
             val model = buildChatInfoModel(fresh, conv)
             val previous = synchronized(snapshotLock) { snapshotMap[username] }
             if (previous != null && isSameDisplayModel(previous, model)) {
-                HookTrace.debug { "$TAG refreshSingleChatRoom unchanged type=$type user=$username" }
+                HookTrace.debug {
+                "$TAG refreshSingleChatRoom unchanged type=$type user=$username parentRef=$parentRef " +
+                        "pinned=$pinned foldStatus=$foldStatus foldReason=$foldReason"
+            }
                 return false
             }
             val previousUnread = previous?.unReadCount ?: 0
@@ -924,8 +930,8 @@ object VirtualConversationHook {
                 scheduleFullRefresh()
             }
             HookTrace.debug {
-                "$TAG refreshSingleChatRoom ok type=$type user=$username " +
-                        "content=${model.content.take(60)} time=${model.conversationTime}"
+                "$TAG refreshSingleChatRoom ok type=$type user=$username parentRef=$parentRef pinned=$pinned " +
+                        "foldStatus=$foldStatus foldReason=$foldReason content=${model.content.take(60)} time=${model.conversationTime}"
             }
             return true
         } catch (t: Throwable) {
@@ -1080,8 +1086,20 @@ object VirtualConversationHook {
         }
     }
 
-    private fun isFoldedUsername(username: String): Boolean =
-            synchronized(foldedLock) { foldedGroupUsernames.contains(username) }
+    /** 供 MessageFactory 生成二级页 SQL 时判断官方折叠区是否启用 */
+    fun isFoldFolderEnabled(): Boolean = getFoldStatus() != FOLD_STATUS_OFF
+
+    private fun queryConversation(username: String): Any? {
+        if (username.isEmpty()) return null
+        return try {
+            val cl = RuntimeInfo.classloader
+            val base = XposedHelpers.callStaticMethod(XposedHelpers.findClass("o61.i9", cl), "b")
+            val storage = XposedHelpers.callMethod(base, "s")
+            XposedHelpers.callMethod(storage, "q", username)
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private fun addFoldedUsername(username: String) {
         if (username.isEmpty()) return
@@ -1093,35 +1111,55 @@ object VirtualConversationHook {
         synchronized(foldedLock) { foldedGroupUsernames.remove(username) }
     }
 
-    private fun isFoldedParentRef(parentRef: String?): Boolean =
-            parentRef == FOLD_PARENT_REF || parentRef == CONV_BOX_PARENT_REF
-
     private fun isFoldedGroup(username: String, conv: Any?, foldStatus: Int): Boolean {
-        val parentRef = conv?.let { getParentRef(it) }
-        if (isFoldedParentRef(parentRef)) return true
+        if (conv == null) return false
+        val parentRef = getParentRef(conv)
+        // “消息免打扰 -> 折叠该聊天”会写 conversationboxservice，且 foldStatus 仍可能是 65536，
+        // 这是用户明确折叠的群聊，任何折叠状态下都按已折叠处理。
+        if (parentRef == CONV_BOX_PARENT_REF) return true
+        // 官方 n4.O() 在 foldStatus=65536/262144 时会把 message_fold 当作主列表普通会话查询；
+        // 官方 n4.K(conv) 也只有在 foldStatus != 65536 且会话置顶时才返回 true。
+        // foldStatus=65536 表示官方折叠区未启用，此时 parentRef=message_fold 只是官方
+        // n4.j(conv,false) 对“置顶且未读为 0”会话的存储维护，不能据此把置顶群移出群助手。
         if (foldStatus == FOLD_STATUS_OFF) return false
-        // 微信官方折叠区在展开态会清空 parentRef，但「折叠该聊天」的群聊仍保留置顶 flag，
-        // 官方 K()/n4.M()/performAllCollapse() 都是按置顶 flag 判定折叠成员，这里保持一致。
-        if (conv != null && isPinned(conv)) return true
-        return isFoldedUsername(username)
+        // 折叠区启用时官方按置顶 flag 判定折叠成员（n4.M + foldStatus != 65536），
+        // 展开态即使 parentRef 被清空，置顶群仍属于官方折叠区。
+        return isPinned(conv)
     }
 
     private fun handleFoldBatchNotify(payload: String) {
         try {
             val names = payload.split(';').map { it.trim() }.filter { it.isNotEmpty() }
             if (names.isEmpty()) return
-            val foldedGroups = names.filter { it.endsWith("@chatroom") && !isWhiteList(it) }
-            synchronized(foldedLock) {
-                foldedGroupUsernames.clear()
-                foldedGroupUsernames.addAll(foldedGroups)
+            val groupNames = names.filter { it.endsWith("@chatroom") && !isWhiteList(it) }
+            val foldStatus = getFoldStatus()
+            val foldedGroups = ArrayList<String>()
+            // type=8 的 payload 只是本次批量更新 parentRef 的 username 名单，既可能是折叠也可能是展开/清空，
+            // 不能再把名单里的群聊无条件当作折叠群。逐个回查官方会话存储，按官方当前状态重新判定。
+            for (name in groupNames) {
+                val conv = queryConversation(name)
+                if (conv == null) {
+                    removeFoldedUsername(name)
+                    continue
+                }
+                val folded = isFoldedGroup(name, conv, foldStatus)
+                HookTrace.debug {
+                    "$TAG fold batch notify item user=$name parentRef=${getParentRef(conv)} " +
+                            "pinned=${isPinned(conv)} folded=$folded foldStatus=$foldStatus"
+                }
+                if (folded) {
+                    addFoldedUsername(name)
+                    foldedGroups.add(name)
+                } else {
+                    removeFoldedUsername(name)
+                }
             }
             purgeFoldedFromSnapshot(foldedGroups)
-            val foldStatus = getFoldStatus()
             // 折叠关系变化会让 SQL 查询结果变化，清一次 MessageFactory 缓存确保二级页重新查 DB
             io.github.skycofthel.wechat_group_helper.wechat.plugins.hook.message.MessageFactory.invalidateChatRoomCache()
             HookTrace.debug {
-                "$TAG fold batch notify names=${names.size} groups=${foldedGroups.size} foldStatus=$foldStatus " +
-                        "sample=${names.take(3).joinToString(",")}"
+                "$TAG fold batch notify names=${names.size} groups=${groupNames.size} folded=${foldedGroups.size} " +
+                        "foldStatus=$foldStatus sample=${names.take(3).joinToString(",")}"
             }
             scheduleFullRefresh()
             ChatRoomActivityHook.scheduleRefresh(120L)

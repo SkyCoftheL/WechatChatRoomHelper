@@ -129,3 +129,17 @@ versionName "2.0.0"
 63. 修复 LSPosed 作用域页不显示推荐应用的问题：在 AndroidManifest.xml 的 application 下补充 meta-data xposedscope 指向 @array/xposedscope。LSPosed 不会自动扫描 res/values/arrays.xml，必须通过该 meta-data 声明；arrays.xml 资源本身在释放包和调试包中均已包含 com.tencent.mm。
 
 64. 全量重构扫描修复：MyApplication 从遗留包 ui 迁移到 io.github.skycofthel.wechat_group_helper.helper（同步 5 处 import 与 Manifest），FunctionSettingActivity 的桌面别名组件名改用 Constants.LAUNCHER_ALIAS，修复 debug 包 applicationIdSuffix 导致 ComponentName 指向不存在组件的问题。
+
+2026-12-30 追加：修复置顶群进入聊天后被误判为已折叠、从群助手移出并回到首页的问题（维持 2.1.10 / versionCode 80）
+
+65. 根据 Play 版 debug 日志确认：foldStatus=65536（官方折叠区未启用）时，官方 storage.m4.i(conv,false) 会在置顶群未读清零后把 parentRef 写为 message_fold；该字段只是官方对“置顶且无未读”会话的存储维护，并不代表群聊属于“折叠的聊天”。原 isFoldedGroup() 先判断 parentRef=message_fold 就返回 true，导致 refreshSingleChatRoom 把群聊从群助手快照删除、inject 又将其保留在首页。
+66. Play 版 PlayVirtualConversationHook 按官方逻辑修正折叠判定：conversationboxservice（“消息免打扰 -> 折叠该聊天”）始终视为已折叠；message_fold 仅在官方折叠区启用（foldStatus != 65536）且会话处于置顶态时视为折叠，foldStatus=65536 时忽略 message_fold，置顶群继续收入群助手。同步修正 inject / refreshSingleChatRoom 的 foldedGroupUsernames 缓存更新，只在真正判定为折叠时加入。
+67. 国内版 VirtualConversationHook 同步按官方 n4.O() / n4.K() 逻辑修正 isFoldedGroup 与折叠缓存；MessageFactory.SqlForGetAllChatRoom 改为动态条件：foldStatus=65536 时二级页 SQL 允许 parentRef='message_fold' 的群聊参与查询，官方折叠区启用时维持只查 parentRef 为空，conversationboxservice 始终排除。
+68. 修复国内版与 Play 版 type=8 折叠批量通知把 payload 中所有群聊无条件标为折叠的问题：type=8 名单既可能来自折叠也可能来自展开/清空，现改为逐个回查官方会话存储（Play: m4.p，国内: n4.q），按当前 foldStatus、置顶态和 parentRef 重新判定后再移除快照或刷新，不再盲目清空/覆盖折叠名单。
+69. 版本号维持 2.1.10 / versionCode 80，已重新编译 release 与 debug 两个 APK。
+70. 根据国内版 wcrh_hook(14).log 复核：置顶操作后进入群聊时官方 n4.j(conv,false) 同样把 parentRef 写成 message_fold（foldStatus=65536），旧版立即在 refreshSingleChatRoom 判定 folded=true 并在下一次 inject 变为 folded=1/removed=0。国内版修复已按上述逻辑覆盖该链路，并补充 foldReason、ignoredMessageFold 及 type=8 单群回查状态日志，便于用新 debug 包确认置顶群保持收纳在群助手中；本次未修改 Play 版代码。
+
+2026-12-30 追加：发布 2.1.11 / versionCode 81，release 与 debug 使用相同包名
+
+71. 版本号改为 2.1.11，versionCode 改为 81。
+72. 移除 debug 构建的 applicationIdSuffix ".debug"，release 与 debug 统一使用包名 io.github.skycofthel.wechat_group_helper，两者仍通过 BuildConfig.BUILD_TYPE 区分日志级别；未修复 MainAdapter / MainAdapterLongClick 旧版 Hook 失败问题。
