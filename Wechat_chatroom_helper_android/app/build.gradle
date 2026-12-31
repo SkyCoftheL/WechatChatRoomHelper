@@ -23,8 +23,8 @@ android {
         applicationId "io.github.skycofthel.wechat_group_helper"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.sdkVersion
-        versionCode 81
-        versionName "2.1.11"
+        versionCode 83
+        versionName "2.1.13"
     }
 
     buildTypes {

@@ -16,7 +16,6 @@ import io.github.skycofthel.wechat_group_helper.helper.ui.config.SyncHandler.Com
 import io.github.skycofthel.wechat_group_helper.helper.ui.config.SyncHandler.Companion.makeTypeSpec
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
 import io.github.skycofthel.wechat_group_helper.io.WechatJsonUtils
-import io.github.skycofthel.wechat_group_helper.utils.DeviceUtils
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.PlayClassConfig
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.WechatCidReader
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.WechatVariant
@@ -42,6 +41,13 @@ class ClassParseSyncTask(syncHandler: SyncHandler, activity: Activity) : AsyncTa
     private var CURRENT_RANDOM_CURSOR = 1
 
     private var configData = hashMapOf<String, String>()
+    private var detectedWechatVersionCode: String = "-1"
+    private var detectedWechatVersionName: String = ""
+
+    companion object {
+        private const val MIN_CN_WECHAT_VERSION_CODE = 3240L
+        private const val MIN_PLAY_WECHAT_VERSION_CODE = 3204L
+    }
 
 
     @RequiresApi(Build.VERSION_CODES.P)
@@ -62,13 +68,37 @@ class ClassParseSyncTask(syncHandler: SyncHandler, activity: Activity) : AsyncTa
                 WechatVariant.UNKNOWN -> WechatVariantDetector.detectByClassLoader(classLoader)
                 else -> WechatVariantDetector.variantFromCid(cid)
             }
-            AppSaveInfo.setCidInfo(cid)
-            AppSaveInfo.setPlayVersionInfo(variant == WechatVariant.PLAY)
 
+            val wechatVersionCode = apkFile.apkMeta.versionCode.toLong()
+            val wechatVersionName = apkFile.apkMeta.versionName ?: ""
+            detectedWechatVersionCode = wechatVersionCode.toString()
+            detectedWechatVersionName = wechatVersionName
 
             sendMessageToHandler(makeTypeSpec(HANDLER_TEXT_ADDITION, TEXT_COLOR_NORMAL),
                     weakA.get()!!.getString(R.string.config_step3_text1),
-                    srcPath, apkFile.apkMeta.versionName, apkFile.apkMeta.versionCode.toString())
+                    srcPath, wechatVersionName, wechatVersionCode.toString())
+
+            val minVersionCode = when (variant) {
+                WechatVariant.CN -> MIN_CN_WECHAT_VERSION_CODE
+                WechatVariant.PLAY -> MIN_PLAY_WECHAT_VERSION_CODE
+                WechatVariant.UNKNOWN -> -1L
+            }
+            if (minVersionCode <= 0L) {
+                sendMessageToHandler(makeTypeSpec(HANDLER_TEXT_ADDITION, TEXT_COLOR_ERROR),
+                        "无法识别当前微信版本类型（cid=$cid），需要国内版微信版本号 >= $MIN_CN_WECHAT_VERSION_CODE 或 Play 版微信版本号 >= $MIN_PLAY_WECHAT_VERSION_CODE，请安装受支持的微信版本后重试。")
+                return false
+            }
+            if (wechatVersionCode < minVersionCode) {
+                val variantName = if (variant == WechatVariant.PLAY) "Play 版" else "国内版"
+                sendMessageToHandler(makeTypeSpec(HANDLER_TEXT_ADDITION, TEXT_COLOR_ERROR),
+                        "当前微信版本过低：$variantName $wechatVersionName ($wechatVersionCode)，需要微信版本号 >= $minVersionCode，请升级微信后重试。")
+                return false
+            }
+
+            AppSaveInfo.setCidInfo(cid)
+            AppSaveInfo.setPlayVersionInfo(variant == WechatVariant.PLAY)
+            AppSaveInfo.setSuitWechatDataInfo(false)
+            WechatJsonUtils.putFileString()
 
 
             dexClasses.map { it.classType.substring(1, it.classType.length - 1).replace("/", ".") }
@@ -123,8 +153,8 @@ class ClassParseSyncTask(syncHandler: SyncHandler, activity: Activity) : AsyncTa
 
             sendMessageToHandler(makeTypeSpec(HANDLER_TEXT_ADDITION, TEXT_COLOR_PASS),
                     weakA.get()!!.getString(R.string.config_step3_text3),
-                    WechatJsonUtils.configPath, apkFile.apkMeta.versionName,
-                    apkFile.apkMeta.versionCode.toString())
+                    WechatJsonUtils.configPath, detectedWechatVersionName,
+                    detectedWechatVersionCode)
 
             return true
         } catch (e: Throwable) {
@@ -147,8 +177,8 @@ class ClassParseSyncTask(syncHandler: SyncHandler, activity: Activity) : AsyncTa
         sendMessageToHandler(makeTypeSpec(HANDLER_SHOW_NEXT_BUTTON, TEXT_COLOR_NORMAL), String())
         if (result) {
             AppSaveInfo.setSuitWechatDataInfo(true)
-            AppSaveInfo.setWechatVersionInfo(DeviceUtils.getWechatVersionCode(MyApplication.get()).toString())
-            AppSaveInfo.setWechatVersionName(DeviceUtils.getWechatVersionName(MyApplication.get()).toString())
+            AppSaveInfo.setWechatVersionInfo(detectedWechatVersionCode)
+            AppSaveInfo.setWechatVersionName(detectedWechatVersionName)
             AppSaveInfo.setHelpVersionCodeInfo(MyApplication.get().getHelperVersionCode().toString())
             WechatJsonUtils.putFileString()
         }

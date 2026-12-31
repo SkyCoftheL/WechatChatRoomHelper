@@ -143,3 +143,18 @@ versionName "2.0.0"
 
 71. 版本号改为 2.1.11，versionCode 改为 81。
 72. 移除 debug 构建的 applicationIdSuffix ".debug"，release 与 debug 统一使用包名 io.github.skycofthel.wechat_group_helper，两者仍通过 BuildConfig.BUILD_TYPE 区分日志级别；未修复 MainAdapter / MainAdapterLongClick 旧版 Hook 失败问题。
+
+2026-12-31 追加：修复群助手二级页进入群聊时的底部导航栏 inset 跳动（维持 2.1.11 / versionCode 81）
+
+73. 国内版 ChatRoomActivityHook 增加 `hookCnChatInsetFix()`：只在模块标记的 `ConvBoxServiceConversationUI` 且 `BaseConversationUI.startChattingRunnable(c0).a()` 同步执行期间，把 `HomeUI.FitSystemWindowLayoutView.fitSystemWindows` 收到的 bottom=0 Rect 补成当前 `rootWindowInsets` 的真实系统栏 bottom；runnable 结束后再通过官方 `FitSystemWindowLayoutView.fitSystemWindows` 补一次完整系统栏 Rect，让 `ChattingUILayout` 在首帧绘制前完成底部 padding（保留国内版无 EdgeToEdgeWrapperLayout 的官方链路）。
+74. Play 版 PlayChatRoomActivityHook 增加 `hookPlayChatLayoutInsetFix()`：不改动 Play 的 `EdgeToEdgeWrapperLayout` / 窗口标志，只在模块标记的 `ConvBoxServiceConversationUI` 进入聊天期间拦截 `ChattingUILayout.fitSystemWindows` 的 bottom=0 Rect 并补成真实导航栏 bottom；runnable 结束后按官方 fitsSystemWindows 开关方式对 `ChattingUILayout` 应用完整系统栏 Rect，避免首次 inset 晚到和再次进入被重置导致的抬高跳动。
+75. 该修复仅作用于模块自己打开的群助手二级页聊天入口，不影响微信官方服务号/折叠聊天等官方 `ConvBoxServiceConversationUI`；版本号保持 2.1.11 / versionCode 81，已重新编译 release 与 debug 两个 APK。
+
+2026-12-31 追加：配置获取页增加微信版本门槛校验
+
+76. 配置获取流程（ConfigActivity / ClassParseSyncTask）在解析类之前先校验微信版本：国内版（cid=0）要求 versionCode >= 3240，Play 版（cid=1）要求 versionCode >= 3204；低于门槛时不扫描类、不写入配置项，并在页面上用红色错误日志提示当前版本与需要微信版本号 >= 对应门槛。
+77. 校验通过后 `config.json` 的 `wechat_version` 字段改为直接写入从微信 APK 元数据读取到的 versionCode（如 `3240`），不再依赖可能返回 -1 的包列表查询；同时保留 `wechat_version_name` 等原字段。版本号保持 2.1.11 / versionCode 81，已重新编译 release 与 debug 两个 APK。
+
+2026-12-31 追加：发布 2.1.13 / versionCode 83
+
+78. 版本号改为 2.1.13，versionCode 改为 83，并重新编译交付 release 与 debug 两个 APK。

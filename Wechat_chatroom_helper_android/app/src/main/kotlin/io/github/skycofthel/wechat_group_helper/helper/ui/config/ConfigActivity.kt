@@ -15,7 +15,6 @@ import com.android.setupwizardlib.SetupWizardLayout
 import com.android.setupwizardlib.view.NavigationBar
 import io.github.skycofthel.wechat_group_helper.Constants
 import io.github.skycofthel.wechat_group_helper.R
-import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
 import io.github.skycofthel.wechat_group_helper.io.WechatJsonUtils
 import io.github.skycofthel.wechat_group_helper.helper.manager.PermissionHelper
 import io.github.skycofthel.wechat_group_helper.helper.ui.newConfig.PermissionResult
@@ -206,9 +205,6 @@ class ConfigActivity : AppCompatActivity() {
      * 查找微信配置类
      */
     private fun parseApkClasses() {
-        AppSaveInfo.setSuitWechatDataInfo(false)
-        WechatJsonUtils.putFileString()
-
         val publicSourceDir = this.packageManager.getApplicationInfo(Constants.WECHAT_PACKAGE_NAME, 0).publicSourceDir
         val optimizedDirectory = getDir("dex", 0).absolutePath
 

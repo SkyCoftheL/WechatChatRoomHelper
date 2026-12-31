@@ -1,8 +1,12 @@
 package io.github.skycofthel.wechat_group_helper.wechat.plugins.hook.newversion
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +15,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.ListView
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -74,6 +79,11 @@ object ChatRoomActivityHook {
     @Volatile
     private var activeAdapter: ChatRoomRecyclerViewAdapter? = null
 
+    /** 仅在一次 BaseConversationUI.startChattingRunnable 同步执行期间生效，避免影响键盘/系统后续 inset 分发 */
+    private val cnChatEntryGuard = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
+
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private val refreshRunnable = Runnable {
@@ -87,6 +97,7 @@ object ChatRoomActivityHook {
     fun executeHook() {
         hookFragment()
         hookActivityFallback()
+        hookCnChatInsetFix()
         hookConvBoxMenuItem()
         hookConvBoxMenuSupplement()
         hookMainConversationLongPressMenu()
@@ -225,6 +236,163 @@ object ChatRoomActivityHook {
             HookTrace.debug { "$TAG hookActivityFallback success" }
         } catch (t: Throwable) {
             HookTrace.error("$TAG hookActivityFallback failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    /**
+     * 国内版聊天页首帧导航栏 inset 修复。
+     *
+     * 国内版 ConvBoxServiceConversationUI 关闭了 enableEdge2Edge()，所以宿主没有 EdgeToEdgeWrapperLayout，
+     * 聊天页底部避让完全依赖 BaseConversationUI 的 HomeUI.FitSystemWindowLayoutView -> ChattingUILayout.fitSystemWindows。
+     * 这条链路在首次进入时晚于 ChattingUILayout 挂载、再次进入时又会被 Rect(bottom=0) 重置，导致输入栏先贴底再抬高。
+     *
+     * 这里只处理模块自己打开的群助手二级页（Intent extra 标记），并在 startChattingRunnable 同步执行期间：
+     * 1. 把 FitSystemWindowLayoutView.fitSystemWindows 收到的 bottom=0 Rect 修正为真实系统栏 bottom；
+     * 2. runnable 结束后对官方 FitSystemWindowLayoutView 补一次完整系统栏 Rect，让 ChattingUILayout 在首帧绘制前拿到 padding。
+     */
+    private fun hookCnChatInsetFix() {
+        try {
+            val baseClass = XposedHelpers.findClass(
+                    "com.tencent.mm.ui.conversation.BaseConversationUI", RuntimeInfo.classloader)
+            val runnableClass = XposedHelpers.findClass(
+                    "com.tencent.mm.ui.conversation.c0", RuntimeInfo.classloader)
+            val fitWrapperClass = XposedHelpers.findClass(
+                    "com.tencent.mm.ui.HomeUI\$FitSystemWindowLayoutView", RuntimeInfo.classloader)
+
+            XposedHelpers.findAndHookMethod(fitWrapperClass, "fitSystemWindows", Rect::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            try {
+                                if (!cnChatEntryGuard.get()) return
+                                val view = param.thisObject as? View ?: return
+                                val activity = findActivity(view.context) ?: return
+                                if (!isModulePageActivity(activity)) return
+                                val oldRect = param.args.getOrNull(0) as? Rect ?: return
+                                if (oldRect.bottom > 0) return
+                                val realRect = readSystemBarsRect(activity) ?: return
+                                if (realRect.bottom <= 0) return
+                                val fixed = Rect(oldRect)
+                                fixed.bottom = realRect.bottom
+                                param.args[0] = fixed
+                                HookTrace.debug {
+                                    "$TAG cn fix wrapper fitSystemWindows bottom ${oldRect.bottom} -> ${fixed.bottom}"
+                                }
+                            } catch (t: Throwable) {
+                                HookTrace.error("$TAG cn fix wrapper fitSystemWindows error: ${HookTrace.describeThrowable(t)}")
+                            }
+                        }
+                    })
+
+            XposedHelpers.findAndHookMethod(runnableClass, "a", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    try {
+                        val activity = getBaseConversationActivity(baseClass, param.thisObject) ?: return
+                        if (!isModulePageActivity(activity)) return
+                        cnChatEntryGuard.set(true)
+                    } catch (t: Throwable) {
+                        HookTrace.error("$TAG cn chat entry before error: ${HookTrace.describeThrowable(t)}")
+                    }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val active = cnChatEntryGuard.get()
+                    try {
+                        if (!active) return
+                        val activity = getBaseConversationActivity(baseClass, param.thisObject) ?: return
+                        if (!isModulePageActivity(activity)) return
+                        val realRect = readSystemBarsRect(activity)
+                        if (realRect == null) {
+                            HookTrace.debug { "$TAG cn chat entry no system bars inset" }
+                            return
+                        }
+                        val decorView = activity.window?.decorView
+                        val wrapper = if (decorView != null) {
+                            findViewByClassName(decorView, "com.tencent.mm.ui.HomeUI\$FitSystemWindowLayoutView")
+                        } else {
+                            null
+                        }
+                        if (wrapper == null) {
+                            HookTrace.debug { "$TAG cn chat entry fit wrapper not found" }
+                            return
+                        }
+                        XposedHelpers.callMethod(wrapper, "fitSystemWindows", realRect)
+                        HookTrace.debug { "$TAG cn chat entry apply wrapper insets rect=$realRect" }
+                    } catch (t: Throwable) {
+                        HookTrace.error("$TAG cn chat entry after error: ${HookTrace.describeThrowable(t)}")
+                    } finally {
+                        cnChatEntryGuard.set(false)
+                    }
+                }
+            })
+
+            HookTrace.debug { "$TAG hookCnChatInsetFix success" }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG hookCnChatInsetFix failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
+    private fun getBaseConversationActivity(baseClass: Class<*>, runnable: Any?): Activity? {
+        if (runnable == null) return null
+        var clazz: Class<*>? = runnable.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            for (field in clazz.declaredFields) {
+                try {
+                    if (!baseClass.isAssignableFrom(field.type)) continue
+                    field.isAccessible = true
+                    val value = field.get(runnable)
+                    if (baseClass.isInstance(value)) return value as? Activity
+                } catch (_: Throwable) {
+                }
+            }
+            clazz = clazz.superclass
+        }
+        return null
+    }
+
+    private fun readSystemBarsRect(activity: Activity): Rect? {
+        val decorView = activity.window?.decorView ?: return null
+        val insets = decorView.rootWindowInsets ?: return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            Rect(bars.left, bars.top, bars.right, bars.bottom)
+        } else {
+            @Suppress("DEPRECATION")
+            Rect(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
+            )
+        }
+    }
+
+    private fun findViewByClassName(root: View, className: String): View? {
+        if (root.javaClass.name == className) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i) ?: continue
+                val found = findViewByClassName(child, className)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun findActivity(context: Context?): Activity? {
+        var current = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
+    }
+
+    private fun isModulePageActivity(activity: Activity): Boolean {
+        if (activity.javaClass.name != ACTIVITY_CLASS) return false
+        return try {
+            activity.intent?.getBooleanExtra(MODULE_PAGE_EXTRA, false) == true
+        } catch (_: Throwable) {
+            false
         }
     }
 
