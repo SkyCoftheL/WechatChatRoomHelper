@@ -158,3 +158,69 @@ versionName "2.0.0"
 2026-12-31 追加：发布 2.1.13 / versionCode 83
 
 78. 版本号改为 2.1.13，versionCode 改为 83，并重新编译交付 release 与 debug 两个 APK。
+
+2026-12-31 追加：群助手二级页条目支持官方左滑快捷标记已读/未读（维持 2.1.13 / versionCode 83）
+
+79. 国内版新增 `CnGroupAssistantSwipeMenu`：条目外层套国内版官方左滑容器 `oo5.p`，菜单数据用 `oo5.a/oo5.c/oo5.v` 构造，图标/文案复刻官方 `unreadmode.f0`（未读显示「标为已读」+`icons_outlined_unread`，已读显示「标为未读」+`check_mark_filled`，背景 `Indigo_100`，宽度 80dp、字号走官方 `yj5.a.f(Context, R.dimen.ja)`）；因官方 `oo5.p` 阈值回调内联了 `unreadmode.y` 强转，模块不设置该监听，改由 RecyclerView 的 `OnItemTouchListener` 按官方同一公式（`-contentView.translationX >= totalMenuWidth * 0.8`）检测阈值，滑回阈值内视为取消并恢复菜单状态；抬手后复用官方 `r0.onMMMenuItemSelected(id=1 标为未读 / id=2 标为已读)` 动作与既有刷新 Hook。
+80. Play 版新增 `PlayGroupAssistantSwipeMenu`：使用 Play 版官方左滑容器 `yk5.p` 与菜单 `yk5.a/yk5.c/yk5.v`，字段按 Play DEX 结构 a=id/b=title/c=icon/d=background/e=-1/f=textSize/g=width 赋值（带按类型顺序兜底），资源走官方 `R.dimen.f3` / `R.dimen.vv` / `R.drawable.Indigo_100` / `R.string.tm1`、`tm2` / `R.raw.icons_outlined_unread`、`check_mark_filled`（通过官方 `com.tencent.mm.ui.ol.e` 加载着色），动作复用 Play 官方 `r0.onMMMenuItemSelected(id=1/2)`，刷新走既有 Play Hook。
+81. Adapter/ViewHolder 改造：`ChatRoomViewHolder` 区分 `containerView`（外层左滑容器）与 `contentView`（模块原条目），点击/长按/背景与所有子 View 查找保持在 `contentView`，原有数据源、点击、长按、刷新逻辑不变；`ChatRoomRecyclerViewAdapter` 在绑定阶段同步菜单状态、复位滑动位移，并将左滑动作回调到各版本 Activity Hook；创建左滑 Helper 失败时自动回退为无左滑的原条目，不影响原有页面。
+82. 版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2026-12-31 追加：修复 Play 版群助手二级页左滑后无法标记已读/未读（仅改 Play 版）
+
+83. 根据 Play 版 debug 日志 `wcrh_hook(18).log` 与导出源码 `yk5.p` 确认：`yk5.p` 在 `onInterceptTouchEvent(ACTION_MOVE)`、`onTouchEvent(ACTION_MOVE)` 和 `onTouchEvent(ACTION_DOWN)` 中都会调用父 View 的 `requestDisallowInterceptTouchEvent(true)`，导致原 `RecyclerView.OnItemTouchListener.onInterceptTouchEvent` 收不到后续 MOVE/UP，阈值检测永远不成立，`toggleConversationReadUnload` 从未进入。
+84. Play 版 `PlayGroupAssistantSwipeMenu` 移除 `OnItemTouchListener` 监听方案：新增 `beforeChildDispatch(rv, ev)` / `afterChildDispatch(ev)`，由 `PlayChatRoomActivityHook` 已有的自定义 `RecyclerView.dispatchTouchEvent()` 在 `super.dispatchTouchEvent(ev)` 前后旁路调用；DOWN 记录 `findChildViewUnder` 命中的 `yk5.p` 条目，MOVE 在 `super` 之后读取官方更新后的 `contentView.translationX` 判断 0.8 阈值，UP 在 `super` 之前按最终位移判定并触发既有 `onSwipeToggleRead -> r0.onMMMenuItemSelected(id=1/2)` 动作链路，滑回阈值内则恢复原菜单状态；不消费事件，仍完整交给 `super` 和 `yk5.p` 处理。
+85. Play 版 `bind()` 补齐复位逻辑：除 `contentView.translationX` 外同时复位 `menuView.translationX`（`yk5.p.c(int)` 滑动时同时平移二者），并通过反射取消 `yk5.p` 内部可能仍在运行的 `B`/`D` 关菜单动画与 `K` 待执行任务，避免刷新复用条目后动画继续覆盖位移；`applyMenuState()` 优先调用官方 `yk5.v.a(String, int)` 更新菜单文案并优先使用官方图标 id `R.id.saz` 更新图标。
+86. Play 版 `wrapItemView()` 修复 `yk5.p` 构造器把 `contentView` LayoutParams 重置为 `LinearLayout.LayoutParams(-1, -2)` 的问题：外层 `p` 行高保持 `originalHeight` 后，将 `contentView` 恢复为 `MATCH_PARENT x MATCH_PARENT`，避免条目行高被压成 `wrap_content`。国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 本次均未改动。
+87. 版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2026-12-31 追加：对齐 Play 版群助手二级页左滑动画与官方表现（仅改 Play 版）
+
+88. 根据 Play 版 debug 日志 `wcrh_hook(20).log` 与官方/群助手对比视频分析，确认左滑已读/未读动作链路正常，剩余差异为阈值文案、图标动画和关菜单动作时机。Play 版 `PlayGroupAssistantSwipeMenu.checkThreshold()` 调整为只做图标切换动画，不再调用 `applyMenuState(container, !unread)` 修改菜单文案；菜单文案保持当前动作名，动作完成并刷新数据后再由 `bind()` / `applyMenuState()` 更新为新的动作文案。
+89. Play 版 `PlayGroupAssistantSwipeMenu` 新增 `animateMenuIconSwitch()`，复刻官方 `yk5.t` / `yk5.s` / `yk5.r` 图标切换动画：图标以中心为 pivot 在 100ms 内缩放到 0.1，替换为官方目标图标，再在 100ms 内恢复到 1.0，总时长 200ms；`applyMenuState()` 在条目复用/刷新时取消残留图标动画并复位缩放比例。
+90. Play 版 `handleGestureUp()` 对齐官方 `yk5.p.b()`：阈值达到后不再在抬手时立即执行 `onSwipeAction`，而是通过主线程 `Handler.postDelayed(650ms)` 延迟到官方 650ms 关菜单动画结束后再执行已读/未读动作；避免动作后 200ms 刷新触发 `bind()` 取消官方关菜单动画导致菜单提前闪回。同时按官方 `yk5.p.c(int)` 的 `M` 标记语义，达到阈值后松手即提交待执行动作，不再根据抬手时位移回滚取消。
+91. 国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2026-12-31 追加：补齐 Play 版群助手二级页左滑阈值时的未读角标即时预览（仅改 Play 版）
+
+92. 对齐 Play 官方 `yk5.p.c(int)` 阈值分支的会话红点预览：`PlayGroupAssistantSwipeMenu.checkThreshold()` 在图标动画之外调用 `applyUnreadPreview()`。未读会话本次“标为已读”时立即将条目 `ChatRoomViewFactory.id_unread_mark` 与 `id_unread_count` 设为 `INVISIBLE`，对应官方 `setVisibility(4)`；已读会话本次“标为未读”时立即将 `id_unread_count` 设为可见、文字设为 `"1"`、背景设为 `DrawableMaker.getRedCircleDrawable()`，并隐藏原红点，对应官方 `setText("1")` + 红底 + 可见。
+93. 预览只修改当前条目 View 的临时显示，不修改 `ChatInfoModel.unReadCount`、数据源、排序或主页面未读数。`SwipeBindData` 保存预览前 `unreadMark` / `unreadCount` 的 visibility、文案与背景快照；`ACTION_CANCEL` 时按快照恢复；`bind()` 在 Adapter 写入真实未读状态后调用 `resetUnreadPreviewVisibility()` 复位 visibility，动作执行后的 200ms 刷新会自然覆盖预览。国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2026-12-31 追加：对齐 Play 版左滑预览角标样式并限制左滑期间列表纵向滚动（仅改 Play 版）
+
+94. Play 版 `PlayGroupAssistantSwipeMenu.applyUnreadPreview()` 的“已读 → 标为未读”预览按条目样式分流：`chatRoomMuteFlag=true`（消息免打扰群）显示 `unreadCount` 红圈“1”；`chatRoomMuteFlag=false`（普通群聊）显示 `unreadMark` 红点并隐藏 `unreadCount`，与长按菜单执行已读/未读后 Adapter 刷新出的最终样式一致。
+95. Play 版 `PlayGroupAssistantSwipeMenu` 增加左滑纵向滚动锁定：`beforeChildDispatch(ACTION_MOVE)` 在满足官方横向接管条件（向左且 `-dx > scaledPagingTouchSlop` 且 `-dx > |dy| * 2.19`）后标记 `verticalScrollBlocked` 并调用 `rv.stopScroll()`；`PlayChatRoomActivityHook` 的自定义 RecyclerView 覆写 `onInterceptTouchEvent()`，锁定时返回 `false` 禁止列表纵向滚动接管；`ACTION_UP` / `ACTION_CANCEL` 时 `resetGesture()` 立即解除锁定，手指离开后列表滚动与 650ms 关菜单动画并行。国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-01 追加：提前 Play 版左滑纵向滚动锁定时机（仅改 Play 版）
+
+96. 根据 `wcrh_hook.log` 发现原锁定条件沿用 `yk5.p` 的 `scaledPagingTouchSlop` + `2.19` 倍数判断过晚：手势带少量向下位移时，RecyclerView 可能在锁定前已先按纵向滚动拦截并取消条目触摸，导致左滑在尚未开始移动内容时就被打断。调整 `PlayGroupAssistantSwipeMenu.maybeLockVerticalScroll()`：使用普通 `scaledTouchSlop`，当手势向左且横向位移超过 touchSlop 且不小于纵向位移（`-dx >= |dy|`），或阈值/快捷左滑状态 `thresholdTriggered` / `activeContainer` 已激活时，立即置 `verticalScrollBlocked=true` 并调用 `rv.stopScroll()`；锁定持续到 `ACTION_UP` / `ACTION_CANCEL` 才由 `resetGesture()` 解除，手指离开后即允许列表下滑，与 650ms 关菜单动画并行。国内版未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-01 追加：Play 版蓝色菜单露出即锁定列表纵向滚动（仅改 Play 版）
+
+97. Play 版 `PlayGroupAssistantSwipeMenu` 记录本次 DOWN 时 `downContentTranslationX`；`beforeChildDispatch()` 检测到 `contentView.translationX` 相对按下时向左移动超过 0.5px（即蓝色菜单已露出一点）时立即计入 `contentStarted` 并调用 `lockVerticalScroll()`；`afterChildDispatch()` 在 `yk5.p` 更新 translationX 后同样检查 `hasContentMovedDuringGesture()`，首次移动即置 `verticalScrollBlocked=true` 并 `stopScroll()`，不再仅依赖横向位移达到 touchSlop。仍只在 `ACTION_UP` / `ACTION_CANCEL` 时解除锁定。国内版未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-01 追加：Play 版抬手后动画越过阈值补触发已读/未读（仅改 Play 版）
+
+98. 修复 Play 版左滑“抬手时未到 0.8 阈值、随后 yk5.p 展开/回弹动画继续越过阈值”时 `afterChildDispatch()` 收不到 MOVE 导致已读/未读逻辑不触发的问题：`PlayGroupAssistantSwipeMenu.handleGestureUp()` 在未触发阈值且 contentView 仍有左移（translationX < -0.5f）时启动 `startPostUpThresholdWatcher()`，通过 `container.postOnAnimation` 逐帧检查 `isThresholdReached()`；动画中首次达到阈值即调用 `checkThreshold()`（图标动画、角标预览、记录 `pendingMarkAsRead`）。由于 `setAutoCloseMode(true)` 下 yk5.p 会继续自动展开、等待后自动关闭，watcher 在 `contentView.translationX >= -1f`（关菜单动画结束）或超过 1200ms 兜底时执行 `executePendingSwipeAction()`，与官方 650ms 关闭动画结束回调 yk5.k 的时机一致；ACTION_DOWN 中断旧 watcher 时若已过阈值也会补执行 pending 动作。国内版未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-01 追加：Play 版左滑动画与官方阈值/动画结束时机对齐（仅改 Play 版）
+
+99. 对照官方 unreadmode 左滑视频统一 Play 版抬手后的行为：无论抬手时已经达到阈值（`thresholdAlreadyReached=true`）还是抬手后由动画继续展开越过阈值（`false`），`handleGestureUp()` 都交给 `startPostUpThresholdWatcher()` 逐帧监听 `contentView.translationX`。已过阈值时不再用固定 650ms `Handler.postDelayed` 提交动作，而是等 translationX 真正回到 0（关闭动画完整跑完，对齐官方 yk5.p.b() 动画结束回调 yk5.k）再执行 pending 已读/未读动作；未过阈值时先等动画达到 0.8 阈值补触发 `checkThreshold()`，再等关闭动画结束执行。保留 1200ms 兜底防动画异常。移除无用的 `mainHandler` 固定延时路径；国内版未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-01 追加：Play 版左滑改用官方触摸流方案并延迟手势/动画期间刷新（仅改 Play 版）
+
+100. 移除 Play 版手搓的纵向滚动锁定：删除 `PlayChatRoomActivityHook` 自定义 RecyclerView 的 `onInterceptTouchEvent()` 覆盖及 `PlayGroupAssistantSwipeMenu` 中的 `verticalScrollBlocked` / `maybeLockVerticalScroll()` / `hasContentMovedDuringGesture()` / `shouldBlockVerticalScroll()` 等逻辑，纵向滚动锁定完全复用官方 `yk5.p`：横向位移满足 `pagingTouchSlop` + `2.19` 倍条件后由 `yk5.p` 接管并调用 `requestDisallowInterceptTouchEvent(true)`，后续下降不会打断左滑；抬手由官方调用 `requestDisallowInterceptTouchEvent(false)` 后恢复列表滚动。`dispatchTouchEvent()` 仅保留旁路观察触摸用于阈值/抬手动画判断。
+101. 修复延迟刷新打断左滑触摸流与关菜单动画：`PlayChatRoomActivityHook.refreshIfActive()` 在 `rv.post` 执行时检查 `PlayGroupAssistantSwipeMenu.isSwipeBusy()`（手指按住、阈值等待、抬手关菜单动画及 pending 动作执行期间均为忙），忙时不调用 `notifyDataSetChanged()`，只置 `refreshDeferredForSwipe=true`，待 `onSwipeIdle` 回调（无 watcher 的抬手/取消、watcher 正常结束/超时/异常结束）后补做一次刷新；页面销毁时清理延迟标记。避免 `bind()` 的 `cancelSwipeAnimations()` 与 `translationX=0` 中途截断关闭动画（视频 1 动画突然加速）以及 `notifyDataSetChanged()` 换掉活跃 `yk5.p` 触摸目标导致菜单瞬间复位、后续下滑落到 `RecyclerView.onTouchEvent()` 滚动列表（视频 2 左滑被下滑打断）。
+102. 增加 detached 兜底：抬手 watcher 若发现条目已被 detach 且此前已达到阈值，不再静默 `return` 丢失动作，而是执行 pending 已读/未读动作并通知 swipe idle 后补刷新。国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-01 追加：Play 版群助手左滑对齐官方 yk5.p 快速连续拉动与 pending 语义（仅改 Play 版）
+
+103. 对照 Play 版官方 `yk5.p` / `yk5.k` / `unreadmode.f0` 重构 `PlayGroupAssistantSwipeMenu` 的 pending 管理：改为按 talker 建 `LinkedHashMap`（`PendingSwipeAction`）保存已读/未读动作，同一 talker 再次达到阈值直接覆盖旧值，不再把 pending 仅挂在单次 `SwipeBindData` 上；关菜单动画结束按 talker `remove` 并只提交最后一条 pending。
+104. 修复同一条目快速连续拉动时序：ACTION_DOWN 只重置本轮 `thresholdTriggered` 与横向状态，不再像旧实现那样立即执行上一轮 pending；新横向手势满足官方 `pagingTouchSlop + |dx| > |dy|*2.19` 后，由官方 `yk5.p.onInterceptTouchEvent` 自行 `D.c()`/`B.c()` 取消旧动画并从 0 重算位移，旧动画结束回调不再触发；手指仍在该条目上横向手势期间禁止 watcher 把官方 `c(0)` 造成的 `translationX=0` 误判为关闭动画结束，抬手后必须等本轮展开/关闭动画再次回到 0 才提交。竖向滚动/点按不取消旧关菜单动画，也不驱动新的阈值；旧关菜单动画结束时仍按官方语义提交旧 pending。
+105. `PlayGroupAssistantSwipeMenu` 增加每条目独立的 `AnimationWatcher`（IdentityHashMap）与 `isSwipeBusy()` 汇总（触摸中、watcher、pending、阈值锁任一存在即忙）；移除旧的单全局 post-up watcher 与固定 1200ms `POST_UP_ACTION_FALLBACK_MS` 提交路径，保留抬手后自动展开动画跨越 0.8 阈值补触发、关菜单回到 0 执行、异常 detached 兜底与 2000ms 超时兜底。国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-01 追加：修复 Play 版快速切换已读/未读时旧快照导致的红点/数字闪烁（仅改 Play 版）
+
+106. 根因：左滑动作提交后 `onSwipeIdle` 立即重放 `refreshIfActive()`，但官方会话通知还在合并队列里，`PlayVirtualConversationHook.chatRoomSnapshot` 仍是动作前的旧 `ChatInfoModel`；`adapter.notifyDataSetChanged()` 按旧 `item.unReadCount` 重画角标，`bind()` 又恢复 visibility，随后官方 `notify flush -> refreshSingleChatRoom()` 才更新快照，出现约 300~400ms 红点/数字闪动（已读->未读：红色1消失再出现；未读->已读：红标闪回再消失）。
+107. `PlayChatRoomActivityHook` 新增 `PendingSwipeVisual`（按 username 记录本次左滑提交后的预期未读数：标已读=0、标未读=1，带 1500ms 超时）与 `inspectPendingSwipeSnapshot()` 校验。`refreshIfActive()` 在应用快照前若发现该用户 `model.unReadCount` 仍不等于预期，直接跳过本次 `notifyDataSetChanged()` 并 100ms 后重试，保持当前阈值预览不被旧快照覆盖；快照匹配后消费记录再正常绑定；超时兜底避免官方通知异常时永久不刷新。
+108. `onSwipeIdle()` 不再立即 `refreshIfActive()`，改为清除延迟标记后 `scheduleRefresh(300L)`，等待官方 `notifyFlushRunnable -> refreshSingleChatRoom()` 更新快照，同时保留 `r0` hook 的 200ms 刷新经 pending 校验自动重试；`PlayGroupAssistantSwipeMenu.bind()` 日志拆分 `modelUnread/modelCount` 与实时 `liveUnread`，便于区分 Adapter 角标数据与日志中的实时查库值。国内版未改动；版本号维持 2.1.13 / versionCode 83，已编译 release 与 debug。

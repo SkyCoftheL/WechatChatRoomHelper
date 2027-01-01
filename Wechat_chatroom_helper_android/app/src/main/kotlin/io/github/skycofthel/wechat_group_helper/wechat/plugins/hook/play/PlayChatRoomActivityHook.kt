@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.ContextMenu
 import android.view.MenuItem
 import android.view.MotionEvent
@@ -17,10 +18,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.ListView
+import android.widget.PopupMenu
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
+import io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel
 import io.github.skycofthel.wechat_group_helper.wechat.chatroomView.ChatRoomRecyclerViewAdapter
+import io.github.skycofthel.wechat_group_helper.wechat.chatroomView.swipe.PlayGroupAssistantSwipeMenu
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.HookTrace
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.RuntimeInfo
 import de.robv.android.xposed.XC_MethodHook
@@ -48,6 +52,8 @@ object PlayChatRoomActivityHook {
     private const val FRAGMENT_CLASS = "com.tencent.mm.ui.conversation.ConvBoxServiceConversationUI\$ConvBoxServiceConversationFmUI"
     private const val VIRTUAL_TITLE = "群助手"
     private const val MENU_ITEM_PIN = 5
+    private const val MENU_ITEM_MARK_UNREAD = 1
+    private const val MENU_ITEM_MARK_READ = 2
     private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
     private const val DEFAULT_CONTACT_USER = "conversationboxservice"
     private const val MODULE_PAGE_EXTRA = "wechat_group_helper_group_assistant_page"
@@ -60,6 +66,29 @@ object PlayChatRoomActivityHook {
 
     @Volatile
     private var activeAdapter: ChatRoomRecyclerViewAdapter? = null
+
+    @Volatile
+    private var activeSwipeMenu: PlayGroupAssistantSwipeMenu? = null
+
+    /** 左滑手势/关菜单动画期间到达的刷新不丢弃，等 onSwipeIdle 后再等官方快照更新补做一次。 */
+    private var refreshDeferredForSwipe = false
+
+    /**
+     * 左滑动作已提交、但官方会话通知尚未 flush 到 chatRoomSnapshot 时的预期未读数。
+     * key=username，value 的 expectedUnreadCount：标为已读=0，标为未读=1（官方预览/最终动作均如此）。
+     * refreshIfActive 发现快照里该行仍是旧数字时跳过重绑，保持当前预览，避免旧红点/数字闪一下。
+     */
+    private data class PendingSwipeVisual(
+            val username: String,
+            val expectedUnreadCount: Int,
+            val createdAt: Long
+    )
+
+    private val pendingSwipeVisualLock = Any()
+    private val pendingSwipeVisuals = LinkedHashMap<String, PendingSwipeVisual>()
+
+    private const val PENDING_SWIPE_VISUAL_TIMEOUT_MS = 1500L
+    private const val PENDING_SWIPE_RETRY_MS = 100L
 
     /** 仅在一次 BaseConversationUI.startChattingRunnable 同步执行期间生效，避免干扰 IME/系统后续 inset 分发 */
     private val playChatEntryGuard = object : ThreadLocal<Boolean>() {
@@ -113,7 +142,27 @@ object PlayChatRoomActivityHook {
             try {
                 if (!rv.isAttachedToWindow) return@post
                 if (activeRecyclerView !== rv || activeAdapter !== adapter) return@post
+                // 官方 yk5.p 依赖同一个子 View 持续持有手势并 requestDisallowInterceptTouchEvent(true)
+                // 来阻止 RecyclerView 接管纵向滚动。若此时 notifyDataSetChanged() 重绑条目，
+                // bind() 会把 translationX 清零并取消关菜单动画，旧 yk5.p 还会被 detach 丢失触摸目标。
+                // 所以刷新手势/关菜单动画/pending 动作期间一律延后，待左滑完全结束后补做。
+                if (activeSwipeMenu?.isSwipeBusy() == true) {
+                    refreshDeferredForSwipe = true
+                    HookTrace.debug { "$TAG refreshIfActive deferred: swipe busy" }
+                    return@post
+                }
+                refreshDeferredForSwipe = false
                 val data = PlayVirtualConversationHook.getChatRoomListSnapshot()
+                val mismatch = inspectPendingSwipeSnapshot(data)
+                if (mismatch != null) {
+                    HookTrace.debug {
+                        "$TAG refreshIfActive wait fresh snapshot user=${mismatch.username} " +
+                                "expectedCount=${mismatch.expectedCount} snapshotCount=${mismatch.actualCount} " +
+                                "age=${mismatch.ageMs}ms"
+                    }
+                    scheduleRefresh(PENDING_SWIPE_RETRY_MS)
+                    return@post
+                }
                 adapter.data = data
                 adapter.notifyDataSetChanged()
                 HookTrace.debug { "$TAG refreshIfActive ok size=${data.size}" }
@@ -121,6 +170,74 @@ object PlayChatRoomActivityHook {
                 HookTrace.error("$TAG refreshIfActive error: ${HookTrace.describeThrowable(t)}")
             }
         }
+    }
+
+    private data class PendingSwipeMismatch(
+            val username: String,
+            val expectedCount: Int,
+            val actualCount: Int?,
+            val ageMs: Long
+    )
+
+    /**
+     * 校验当前 chatRoomSnapshot 是否已经反映刚提交的左滑动作。
+     * 返回 null 表示无 pending 或全部匹配（匹配项会被消费）；返回非 null 表示仍是旧快照，应跳过本次重绑。
+     */
+    private fun inspectPendingSwipeSnapshot(data: List<ChatInfoModel>): PendingSwipeMismatch? {
+        val now = SystemClock.uptimeMillis()
+        synchronized(pendingSwipeVisualLock) {
+            if (pendingSwipeVisuals.isEmpty()) return null
+            val iterator = pendingSwipeVisuals.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val age = now - entry.value.createdAt
+                if (age >= PENDING_SWIPE_VISUAL_TIMEOUT_MS) {
+                    HookTrace.debug {
+                        "$TAG pending swipe visual timeout user=${entry.key} " +
+                                "expectedCount=${entry.value.expectedUnreadCount} age=${age}ms"
+                    }
+                    iterator.remove()
+                }
+            }
+            if (pendingSwipeVisuals.isEmpty()) return null
+            for ((username, pending) in pendingSwipeVisuals) {
+                val model = data.firstOrNull { it.field_username.toString() == username }
+                val actualCount = model?.unReadCount
+                val age = now - pending.createdAt
+                if (model == null || actualCount != pending.expectedUnreadCount) {
+                    return PendingSwipeMismatch(username, pending.expectedUnreadCount, actualCount, age)
+                }
+            }
+            val matched = pendingSwipeVisuals.keys.toList()
+            pendingSwipeVisuals.clear()
+            HookTrace.debug { "$TAG pending swipe snapshot matched users=$matched" }
+            return null
+        }
+    }
+
+    private fun markPendingSwipeVisual(username: String, markAsRead: Boolean) {
+        val expectedCount = if (markAsRead) 0 else 1
+        synchronized(pendingSwipeVisualLock) {
+            pendingSwipeVisuals[username] = PendingSwipeVisual(
+                    username = username,
+                    expectedUnreadCount = expectedCount,
+                    createdAt = SystemClock.uptimeMillis()
+            )
+        }
+        HookTrace.debug {
+            "$TAG mark pending swipe visual user=$username expectedCount=$expectedCount " +
+                    "pending=${pendingSwipeVisuals.size}"
+        }
+    }
+
+    private fun onSwipeIdle() {
+        if (!refreshDeferredForSwipe) return
+        refreshDeferredForSwipe = false
+        // 不能立即 refreshIfActive：此刻官方 notify 还在合并窗口里，chatRoomSnapshot 仍是动作前旧数据。
+        // 先保持当前阈值预览，等官方 notify flush -> refreshSingleChatRoom 更新快照后再刷新；
+        // refreshIfActive 内还有 pending 预期未读数校验，若 300ms 兜底仍早到会自动延后重试。
+        HookTrace.debug { "$TAG onSwipeIdle -> delay replay until fresh snapshot" }
+        scheduleRefresh(300L)
     }
 
     private fun hookFragment() {
@@ -156,6 +273,8 @@ object PlayChatRoomActivityHook {
                             activeFragment = null
                             activeRecyclerView = null
                             activeAdapter = null
+                            activeSwipeMenu = null
+                            refreshDeferredForSwipe = false
                             mainHandler.removeCallbacks(refreshRunnable)
                             HookTrace.debug { "$TAG active page cleared -> request main list refresh" }
                             PlayVirtualConversationHook.scheduleFullRefresh()
@@ -447,6 +566,14 @@ object PlayChatRoomActivityHook {
         val index = parent.indexOfChild(listView)
         parent.removeView(listView)
 
+        val swipeMenu = try {
+            PlayGroupAssistantSwipeMenu(activity)
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG create PlayGroupAssistantSwipeMenu failed: ${HookTrace.describeThrowable(t)}")
+            null
+        }
+        swipeMenu?.onSwipeIdle = { onSwipeIdle() }
+
         val rv = object : RecyclerView(activity) {
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -456,7 +583,14 @@ object PlayChatRoomActivityHook {
                     } catch (_: Throwable) {
                     }
                 }
-                return super.dispatchTouchEvent(ev)
+                // 纵向滚动锁定完全复用官方 yk5.p：横向位移满足其 pagingTouchSlop + 2.19 倍条件后，
+                // yk5.p 自己接管手势并 requestDisallowInterceptTouchEvent(true)，后续下滑不会打断左滑；
+                // 抬手时官方会 requestDisallowInterceptTouchEvent(false)，列表滚动与关菜单动画并行。
+                // 这里仅旁路观察触摸序列用于阈值与动画结束回调，不消费事件。
+                swipeMenu?.beforeChildDispatch(this, ev)
+                val handled = super.dispatchTouchEvent(ev)
+                swipeMenu?.afterChildDispatch(ev)
+                return handled
             }
         }
         rv.layoutManager = LinearLayoutManager(activity)
@@ -465,7 +599,7 @@ object PlayChatRoomActivityHook {
         } catch (_: Throwable) {
         }
 
-        val adapter = ChatRoomRecyclerViewAdapter(activity)
+        val adapter = ChatRoomRecyclerViewAdapter(activity, swipeMenu)
         adapter.setOnItemActionListener(object : ChatRoomRecyclerViewAdapter.OnItemActionListener {
             override fun onItemClick(view: View, relativePosition: Int, chatInfoModel: io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel) {
                 openConversation(activity, chatInfoModel)
@@ -473,6 +607,10 @@ object PlayChatRoomActivityHook {
 
             override fun onItemLongClick(view: View, relativePosition: Int, chatInfoModel: io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel): Boolean {
                 return showOfficialConversationMenu(activity, fragment, view, relativePosition, chatInfoModel.field_username.toString())
+            }
+
+            override fun onSwipeToggleRead(relativePosition: Int, chatInfoModel: io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel, markAsRead: Boolean) {
+                toggleConversationReadUnread(activity, fragment, chatInfoModel.field_username.toString(), markAsRead)
             }
         })
         try {
@@ -493,6 +631,8 @@ object PlayChatRoomActivityHook {
         activeFragment = fragment
         activeRecyclerView = rv
         activeAdapter = adapter
+        activeSwipeMenu = swipeMenu
+        refreshDeferredForSwipe = false
         HookTrace.debug {
             "$TAG inject success activity=${activity.javaClass.name} parent=${parent.javaClass.name} " +
                     "index=$insertIndex list=${adapter.data.size} lp=${lp?.javaClass?.simpleName}"
@@ -612,6 +752,40 @@ object PlayChatRoomActivityHook {
         } catch (t: Throwable) {
             HookTrace.error("$TAG showOfficialConversationMenu error: ${HookTrace.describeThrowable(t)}")
             false
+        }
+    }
+
+    /**
+     * Play 版二级页左滑达到官方阈值后的已读/未读动作。
+     *
+     * 复用 Play 版官方 r0.onMMMenuItemSelected：
+     *   id=1 标为未读，id=2 标为已读（见 targe_play/conversation/p0.java、r0.java）
+     * 动作后的刷新由 hookConvBoxMenuItem 的 after hook 统一触发。
+     */
+    private fun toggleConversationReadUnread(activity: Activity, fragment: Any, username: String, markAsRead: Boolean) {
+        try {
+            val cl = RuntimeInfo.classloader
+            val storage = XposedHelpers.callMethod(
+                    XposedHelpers.callStaticMethod(XposedHelpers.findClass("c61.h9", cl), "b"), "s")
+            val conversation = XposedHelpers.callMethod(storage, "p", username)
+            if (conversation == null) {
+                HookTrace.error("$TAG swipe toggle read: conversation not found username=$username")
+                return
+            }
+            XposedHelpers.setObjectField(fragment, "talker", username)
+            XposedHelpers.setObjectField(fragment, "conversation", conversation)
+
+            val s0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.s0", cl)
+            val s0 = XposedHelpers.newInstance(s0Class, fragment)
+            val r0 = XposedHelpers.newInstance(
+                    XposedHelpers.findClass("com.tencent.mm.ui.conversation.r0", cl), s0)
+            val menuItem = PopupMenu(activity, null).menu.add(
+                    0, if (markAsRead) MENU_ITEM_MARK_READ else MENU_ITEM_MARK_UNREAD, 0, "")
+            XposedHelpers.callMethod(r0, "onMMMenuItemSelected", menuItem, 0)
+            markPendingSwipeVisual(username, markAsRead)
+            HookTrace.debug { "$TAG swipe toggle read ok username=$username markAsRead=$markAsRead" }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG toggleConversationReadUnread error: ${HookTrace.describeThrowable(t)}")
         }
     }
 

@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import io.github.skycofthel.wechat_group_helper.LogUtils
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
 import io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel
+import io.github.skycofthel.wechat_group_helper.wechat.chatroomView.swipe.GroupAssistantSwipeMenu
 import io.github.skycofthel.wechat_group_helper.wechat.manager.DrawableMaker
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.RuntimeInfo
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.HookTrace
@@ -23,7 +24,10 @@ import java.util.*
  * Created by Mr.Zdy on 2017/8/27.
  */
 
-class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : RecyclerView.Adapter<ChatRoomViewHolder>() {
+class ChatRoomRecyclerViewAdapter constructor(
+        private val mContext: Context,
+        private val swipeMenu: GroupAssistantSwipeMenu? = null
+) : RecyclerView.Adapter<ChatRoomViewHolder>() {
 
 
     private lateinit var onItemActionListener: OnItemActionListener
@@ -34,8 +38,24 @@ class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : R
         this.onItemActionListener = onDialogItemActionListener
     }
 
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        try {
+            swipeMenu?.attachToRecyclerView(recyclerView)
+        } catch (t: Throwable) {
+            HookTrace.error("ChatRoomAdapter attach swipe failed: ${HookTrace.describeThrowable(t)}")
+        }
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChatRoomViewHolder {
-        return ChatRoomViewHolder(ChatRoomViewFactory.getItemView(mContext))
+        val contentView = ChatRoomViewFactory.getItemView(mContext)
+        val containerView = try {
+            swipeMenu?.wrapItemView(contentView) ?: contentView
+        } catch (t: Throwable) {
+            HookTrace.error("ChatRoomAdapter wrap swipe failed: ${HookTrace.describeThrowable(t)}")
+            contentView
+        }
+        return ChatRoomViewHolder(containerView, contentView)
     }
 
     private fun getObject(position: Int): ChatInfoModel {
@@ -74,11 +94,11 @@ class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : R
                 // 官方头像加载器不可用时才退回模块自带的蓝色头像
                 holder.avatar.setImageDrawable(DrawableMaker.handleAvatarDrawable(mContext))
             }
-            holder.itemView.setOnClickListener {
-                onItemActionListener.onItemClick(holder.itemView, position, item)
+            holder.contentView.setOnClickListener {
+                onItemActionListener.onItemClick(holder.contentView, position, item)
             }
-            holder.itemView.setOnLongClickListener {
-                onItemActionListener.onItemLongClick(holder.itemView, position, item)
+            holder.contentView.setOnLongClickListener {
+                onItemActionListener.onItemLongClick(holder.contentView, position, item)
             }
         }
 
@@ -91,9 +111,9 @@ class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : R
          * 是否为置顶
          */
         if (item.stickyFlag != 0L) {
-            holder.itemView.background = ChatRoomViewFactory.getItemViewBackgroundSticky(mContext)
+            holder.contentView.background = ChatRoomViewFactory.getItemViewBackgroundSticky(mContext)
         } else {
-            holder.itemView.background = ChatRoomViewFactory.getItemViewBackground(mContext)
+            holder.contentView.background = ChatRoomViewFactory.getItemViewBackground(mContext)
         }
 
         //不是免打扰的群
@@ -122,6 +142,15 @@ class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : R
 
         }
 
+        try {
+            swipeMenu?.bind(holder.containerView, item, position) { model, markAsRead ->
+                if (::onItemActionListener.isInitialized) {
+                    onItemActionListener.onSwipeToggleRead(position, model, markAsRead)
+                }
+            }
+        } catch (t: Throwable) {
+            HookTrace.error("ChatRoomAdapter bind swipe failed: ${HookTrace.describeThrowable(t)}")
+        }
 
     }
 
@@ -161,6 +190,10 @@ class ChatRoomRecyclerViewAdapter constructor(private val mContext: Context) : R
         fun onItemClick(view: View, relativePosition: Int, chatInfoModel: ChatInfoModel)
 
         fun onItemLongClick(view: View, relativePosition: Int, chatInfoModel: ChatInfoModel): Boolean
+
+        /** 左滑达到官方阈值后触发：markAsRead=true 标为已读，false 标为未读 */
+        fun onSwipeToggleRead(relativePosition: Int, chatInfoModel: ChatInfoModel, markAsRead: Boolean) {
+        }
     }
 
     companion object {

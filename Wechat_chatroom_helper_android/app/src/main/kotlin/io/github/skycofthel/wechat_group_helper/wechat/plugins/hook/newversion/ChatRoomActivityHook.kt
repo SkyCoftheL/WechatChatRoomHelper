@@ -17,11 +17,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.ListView
+import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
 import io.github.skycofthel.wechat_group_helper.wechat.chatroomView.ChatRoomRecyclerViewAdapter
+import io.github.skycofthel.wechat_group_helper.wechat.chatroomView.swipe.CnGroupAssistantSwipeMenu
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.HookTrace
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.RuntimeInfo
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.hook.message.MessageFactory
@@ -62,6 +64,8 @@ object ChatRoomActivityHook {
 
     /** 官方 ConvBox 长按菜单只有 已读/未读、不显示、删除，没有「置顶聊天」；模块补的菜单项 id（避开官方 1~4） */
     private const val MENU_ITEM_PIN = 5
+    private const val MENU_ITEM_MARK_UNREAD = 1
+    private const val MENU_ITEM_MARK_READ = 2
 
     /** 微信会话 flag 里的「置顶」位：it3.b.c(conv, 4, 0L) != 0 */
     private const val CONVERSATION_FLAG_PINNED = 0x4000000000000000L
@@ -499,7 +503,13 @@ object ChatRoomActivityHook {
         } catch (_: Throwable) {
         }
 
-        val adapter = ChatRoomRecyclerViewAdapter(activity)
+        val swipeMenu = try {
+            CnGroupAssistantSwipeMenu(activity)
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG create CnGroupAssistantSwipeMenu failed: ${HookTrace.describeThrowable(t)}")
+            null
+        }
+        val adapter = ChatRoomRecyclerViewAdapter(activity, swipeMenu)
         adapter.setOnItemActionListener(object : ChatRoomRecyclerViewAdapter.OnItemActionListener {
             override fun onItemClick(view: View, relativePosition: Int, chatInfoModel: io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel) {
                 openConversation(activity, chatInfoModel)
@@ -507,6 +517,10 @@ object ChatRoomActivityHook {
 
             override fun onItemLongClick(view: View, relativePosition: Int, chatInfoModel: io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel): Boolean {
                 return showOfficialConversationMenu(activity, fragment, view, relativePosition, chatInfoModel.field_username.toString())
+            }
+
+            override fun onSwipeToggleRead(relativePosition: Int, chatInfoModel: io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel, markAsRead: Boolean) {
+                toggleConversationReadUnread(activity, fragment, chatInfoModel.field_username.toString(), markAsRead)
             }
         })
         try {
@@ -654,6 +668,39 @@ object ChatRoomActivityHook {
         } catch (t: Throwable) {
             HookTrace.error("$TAG showOfficialConversationMenu error: ${HookTrace.describeThrowable(t)}")
             false
+        }
+    }
+
+    /**
+     * 国内版二级页左滑达到官方阈值后的已读/未读动作。
+     *
+     * 复用官方长按菜单同一个 r0.onMMMenuItemSelected：
+     *   id=1 标为未读，id=2 标为已读（见 targe/conversation/p0.java、r0.java）
+     * 动作结束后 hookConvBoxMenuItem 的 after hook 会刷新二级页与主界面。
+     */
+    private fun toggleConversationReadUnread(activity: Activity, fragment: Any, username: String, markAsRead: Boolean) {
+        try {
+            val cl = RuntimeInfo.classloader
+            val storage = XposedHelpers.callMethod(
+                    XposedHelpers.callStaticMethod(XposedHelpers.findClass("o61.i9", cl), "b"), "s")
+            val conversation = XposedHelpers.callMethod(storage, "q", username)
+            if (conversation == null) {
+                HookTrace.error("$TAG swipe toggle read: conversation not found username=$username")
+                return
+            }
+            XposedHelpers.setObjectField(fragment, "talker", username)
+            XposedHelpers.setObjectField(fragment, "conversation", conversation)
+
+            val s0Class = XposedHelpers.findClass("com.tencent.mm.ui.conversation.s0", cl)
+            val s0 = XposedHelpers.newInstance(s0Class, fragment)
+            val r0 = XposedHelpers.newInstance(
+                    XposedHelpers.findClass("com.tencent.mm.ui.conversation.r0", cl), s0)
+            val menuItem = PopupMenu(activity, null).menu.add(
+                    0, if (markAsRead) MENU_ITEM_MARK_READ else MENU_ITEM_MARK_UNREAD, 0, "")
+            XposedHelpers.callMethod(r0, "onMMMenuItemSelected", menuItem, 0)
+            HookTrace.debug { "$TAG swipe toggle read ok username=$username markAsRead=$markAsRead" }
+        } catch (t: Throwable) {
+            HookTrace.error("$TAG toggleConversationReadUnread error: ${HookTrace.describeThrowable(t)}")
         }
     }
 
