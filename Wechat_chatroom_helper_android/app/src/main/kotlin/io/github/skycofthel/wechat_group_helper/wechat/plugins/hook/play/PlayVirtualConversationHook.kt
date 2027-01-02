@@ -1479,7 +1479,7 @@ object PlayVirtualConversationHook {
      * 查询群联系人是否开启消息免打扰（Play 版 c4.b 无未读时返回 0，不能直接复用做显示判断）。
      * 对应官方 c4.b 免打扰分支：c61.d2.S(contact) && contact.E2()，或群聊 contact.T == 0。
      */
-    private fun isConversationMuted(username: String): Boolean {
+    internal fun isConversationMuted(username: String): Boolean {
         if (username.isEmpty()) return false
         return try {
             val cl = RuntimeInfo.classloader

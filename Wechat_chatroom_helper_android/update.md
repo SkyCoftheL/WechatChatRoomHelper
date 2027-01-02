@@ -224,3 +224,36 @@ versionName "2.0.0"
 106. 根因：左滑动作提交后 `onSwipeIdle` 立即重放 `refreshIfActive()`，但官方会话通知还在合并队列里，`PlayVirtualConversationHook.chatRoomSnapshot` 仍是动作前的旧 `ChatInfoModel`；`adapter.notifyDataSetChanged()` 按旧 `item.unReadCount` 重画角标，`bind()` 又恢复 visibility，随后官方 `notify flush -> refreshSingleChatRoom()` 才更新快照，出现约 300~400ms 红点/数字闪动（已读->未读：红色1消失再出现；未读->已读：红标闪回再消失）。
 107. `PlayChatRoomActivityHook` 新增 `PendingSwipeVisual`（按 username 记录本次左滑提交后的预期未读数：标已读=0、标未读=1，带 1500ms 超时）与 `inspectPendingSwipeSnapshot()` 校验。`refreshIfActive()` 在应用快照前若发现该用户 `model.unReadCount` 仍不等于预期，直接跳过本次 `notifyDataSetChanged()` 并 100ms 后重试，保持当前阈值预览不被旧快照覆盖；快照匹配后消费记录再正常绑定；超时兜底避免官方通知异常时永久不刷新。
 108. `onSwipeIdle()` 不再立即 `refreshIfActive()`，改为清除延迟标记后 `scheduleRefresh(300L)`，等待官方 `notifyFlushRunnable -> refreshSingleChatRoom()` 更新快照，同时保留 `r0` hook 的 200ms 刷新经 pending 校验自动重试；`PlayGroupAssistantSwipeMenu.bind()` 日志拆分 `modelUnread/modelCount` 与实时 `liveUnread`，便于区分 Adapter 角标数据与日志中的实时查库值。国内版未改动；版本号维持 2.1.13 / versionCode 83，已编译 release 与 debug。
+
+2027-01-01 追加：Play 版群助手左滑架构优化为复用官方 unreadmode 回调链（仅改 Play 版）
+
+109. 重写 `PlayGroupAssistantSwipeMenu`，删除模块自建的阈值判断、逐帧 `TranslationX` 动画观察、`PendingSwipeAction` 队列、图标缩放动画、角标预览回滚、触摸拦截与抬手 watcher 整套状态机；改为每页创建一个真实官方 `unreadmode.f0(activity, null)`（通过运行时字段 `g` 注入 mContext，保证官方 e0/d0 图标懒加载不空指针），每个条目的 `yk5.p` 挂接真实 `new unreadmode.y(p, f0)`（`setOnSwipeThresholdListener`）与 `new unreadmode.a0(f0)`（`setOnMenuStateChangeListener`）。菜单项 ID 改用官方 `R.id.tp9`，`setAutoCloseMode(true)` 对齐官方 f0.c，官方 `yk5.p.c(int)` 自己做 0.8 阈值图标切换、未读角标预览与 `f0.o.put(talker, w)` 写 pending，官方 `yk5.k.run` 在 650ms 关闭动画结束后从 `f0.o.remove` 并直接调用 `m4.T(username)`（标为未读，unReadCount=1）或 `m4.b0(username)`（标为已读，unReadCount=0）。
+110. 每个条目的 `yk5.p` tag 改为官方 `iq5.s`，按运行时字段名写入 `m=username`、`g=未读角标 TextView`、`a=头像 ImageView`；`bind()` 对齐官方 f0.h，只更新 `setPosition` / `setSwipeEnable(true)` / 菜单标题与图标，不再取消 yk5.p 动画、不再清零 translationX，也不再调用模块自建的 `onSwipeAction`（Play 版 `onSwipeToggleRead` 保留为空实现仅维持共用 Adapter 接口兼容）。
+111. Play 版角标按已确认方案统一成官方可识别的单个 TextView：`ChatRoomRecyclerViewAdapter` 仅在 `swipeMenu is PlayGroupAssistantSwipeMenu` 时把 `unreadMark` 设为 `GONE`，用 `unreadCount` 同时承担红点/数字显示（未读>0 显示红圈和数字/99+ 省略号，已读设为 INVISIBLE 清空文字）；国内版走原双角标分支保持不变。
+112. `PlayChatRoomActivityHook` 移除左滑按钮回调里自建的 `r0.onMMMenuItemSelected` 调用与 `toggleConversationReadUnread()`，改为 hook 官方 `m4.T(String)` / `m4.b0(String)`：在官方写入前读取该会话当前 `c1()` 未读数，只有未读数实际将变化时调用 `markPendingSwipeVisual` 记录预期 0/1，供 `refreshIfActive()` 校验旧快照；hook 官方 `yk5.k.run` after 后通知 `PlayGroupAssistantSwipeMenu.onOfficialCommitFinished()` 触发 idle 检查。`isSwipeBusy()` 简化为“手指按住或官方 `f0.o` pending 非空”；`onRecyclerTouchEvent()` 只记录 DOWN/UP/CANCEL；`onSwipeIdle()` 补做延迟刷新的延时从 300ms 调整为 100ms（仍由 pending 预期未读数校验兜底旧快照，避免闪动）；`refreshIfActive` 保留忙时延后与旧快照跳过。国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-02 追加：修复 Play 版官方左滑监听接入与 iq5.s 实例创建（仅改 Play 版）
+
+113. 修复 `attachOfficialListeners()` 的 void 反射误判：`yk5.p.setOnSwipeThresholdListener(yk5.g)` / `setOnMenuStateChangeListener(yk5.b)` 均为 void 方法，`Method.invoke()` 成功也返回 null，旧代码的 `invoke(...) ?: throw` 会误报“not found”并在设置完 `L` 后抛异常，导致 `I` 从未写入。现改为直接写运行时字段 `L=unreadmode.y`、`I=unreadmode.a0`（失败时再退回直接 invoke setter 且不检查返回值），日志分别输出 `official L set` / `official I set` 与汇总 `official listeners attached ... L=true I=true`。
+114. 实机 dex 的 `iq5.s` 确认无 `<init>` 构造器（MT 反编译无 direct methods），`iq5.s` 字段 `a`(ImageView)/`g`(TextView)/`m`(String) 与源码一致。`ensureOfficialViewHolder()` 改为 `allocateInstanceWithoutConstructor()`：优先尝试无参构造器，缺失时通过 `sun.misc.Unsafe.theUnsafe.allocateInstance(iq5.s)` 分配空对象，再写入 `m/g/a` 三个字段并设置 `container.tag`；日志输出 `create official iq5.s tag ok via Unsafe`。
+115. 本次仅修改 `PlayGroupAssistantSwipeMenu.kt`；国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-02 追加：Play 版左滑已读/未读补齐官方服务端同步副作用（仅改 Play 版）
+
+116. 问题定位：官方 `yk5.k.run` 只调用本地 `m4.T/b0`，不会上传服务器；Play 版官方 `com.tencent.mm.ui.conversation.r0.java` 的长按标未读还调用 `ae0.v.Jj(true, username, true)` 与 `modelsimple.g1.J(username, 13)`，标已读还调用 `notification.x.h(username)`、`modelsimple.g1.J(username, 1)`、`ae0.v.Jj(true, username, false)`、`modelgetchatroommsg.f.d().b(username)`、`q30.o4.Oj(username)`。当前左滑只复用 `yk5.k`，因此只改本地，另一台设备不同步。
+
+117. `PlayChatRoomActivityHook` 为 `yk5.k.run` 补充 before/after 作用域，并在 `m4.T` / `m4.b0` 的 after hook 中仅记录本次 `k.run` 内实际返回成功的 username 与操作（13=标未读，1=标已读）；`k.run` 结束后按 `r0.java` 的官方顺序反射调用上述同步/附带清理方法，每个步骤独立 try/catch 记录日志，不直接调用 `r0.onMMMenuItemSelected`，避免重复执行本地 `m4.T/b0`。
+
+118. 本次仅修改 `PlayChatRoomActivityHook.kt` 与更新记录；国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-02 追加：Play 版群助手免打扰群红点、非免打扰群数字角标（仅改 Play 版）
+
+119. `ChatRoomRecyclerViewAdapter` 的 Play 分支统一复用官方 `iq5.s.g` 对应的单个 `unreadCount` TextView：新增 `applyPlayUnreadBadge()`，`chatRoomMuteFlag == false`（免打扰）且未读>0 时设为 10dp×10dp 红点、空文字、可见；`chatRoomMuteFlag == true`（非免打扰）且未读>0 时恢复 18dp×18dp 红圈并显示数字（>99 为 `…`）；未读为 0 时清空文字、透明背景并 INVISIBLE；`unreadMark` 继续 GONE，国内版原双角标分支不动。
+
+120. 为完全消除免打扰群左滑标未读预览时官方 `yk5.p.c(int)` 把 `iq5.s.g` 写成数字 `1` 的中间态：`PlayChatRoomActivityHook` 新增 `yk5.p.c(int)` after hook，仅当 `iq5.s.g` 可见且文本为 `1`、官方 `f0.o` pending 动作为 `MARK_AS_UNREAD`（`PlayGroupAssistantSwipeMenu.isOfficialPendingMarkAsUnread` 读取 `unreadmode.w.b`，ordinal/name 双重判断）、且 `PlayVirtualConversationHook.isConversationMuted(username)` 为 true 时，重设为 10dp 红点空文字；不修改官方 pending、`yk5.k.run` 与服务端同步逻辑。
+
+121. 本次仅修改 `ChatRoomRecyclerViewAdapter.kt`（Play 分支与共享 helper）、`PlayGroupAssistantSwipeMenu.kt`、`PlayChatRoomActivityHook.kt`、`PlayVirtualConversationHook.kt`（`isConversationMuted` 改为 internal 供预览 hook 复用）；国内版 `CnGroupAssistantSwipeMenu`、`ChatRoomActivityHook` 未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。
+
+2027-01-02 追加：修复 Play 版角标相对头像位置偏移（仅改 Play 版）
+
+122. 根因：Play 分支把 `unreadCount` 的布局锚点 `unreadMark` 设为 `View.GONE`，导致 `RelativeLayout` 解析 `ALIGN_RIGHT` / `ALIGN_TOP` 时丢失 `unreadMark` 自身的 `marginTop=5dp` / `marginRight=7dp`，`unreadCount` 落到 `avatarContainer` 右上角，整体相对设计位置上移 5dp、右移 7dp，红点/数字因此悬在头像右上方外侧。现将 Play 分支 `holder.unreadMark.visibility` 由 `View.GONE` 改为 `View.INVISIBLE`：`unreadMark` 保持透明不显示，但继续参与布局作为 `unreadCount` 的锚点，恢复 `marginTop=5dp`、`marginRight=7dp` 的定位。该修改同时覆盖列表角标和左滑预览共用的 `unreadCount`；国内版未改动；版本号维持 2.1.13 / versionCode 83，已重新编译 release 与 debug 两个 APK。

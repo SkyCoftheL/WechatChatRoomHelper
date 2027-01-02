@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.widget.ImageView
+import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import android.view.View
 import android.view.ViewGroup
@@ -11,9 +12,11 @@ import io.github.skycofthel.wechat_group_helper.LogUtils
 import io.github.skycofthel.wechat_group_helper.io.AppSaveInfo
 import io.github.skycofthel.wechat_group_helper.io.model.ChatInfoModel
 import io.github.skycofthel.wechat_group_helper.wechat.chatroomView.swipe.GroupAssistantSwipeMenu
+import io.github.skycofthel.wechat_group_helper.wechat.chatroomView.swipe.PlayGroupAssistantSwipeMenu
 import io.github.skycofthel.wechat_group_helper.wechat.manager.DrawableMaker
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.RuntimeInfo
 import io.github.skycofthel.wechat_group_helper.wechat.plugins.HookTrace
+import io.github.skycofthel.wechat_group_helper.utils.ScreenUtils
 import de.robv.android.xposed.XposedHelpers
 import java.lang.reflect.Modifier
 import java.util.*
@@ -116,30 +119,45 @@ class ChatRoomRecyclerViewAdapter constructor(
             holder.contentView.background = ChatRoomViewFactory.getItemViewBackground(mContext)
         }
 
-        //不是免打扰的群
-        if (item.chatRoomMuteFlag) {
-
-            holder.mute.visibility = View.GONE
+        // Play 版：官方 yk5.p.c(int) 只认 iq5.s.g 这一个未读角标 TextView，
+        // 因此统一用 unreadCount 作为唯一角标；unreadMark 仅作为 unreadCount 的布局锚点，
+        // 必须保持 INVISIBLE 而不能 GONE，否则 RelativeLayout 会丢失其 top/right margin，
+        // 导致角标偏移到 avatarContainer 的右上角。国内版保持原双角标逻辑不动。
+        if (swipeMenu is PlayGroupAssistantSwipeMenu) {
+            holder.mute.visibility = if (item.chatRoomMuteFlag) View.GONE else View.VISIBLE
             holder.unreadMark.background = BitmapDrawable(mContext.resources)
+            holder.unreadMark.visibility = View.INVISIBLE
+            applyPlayUnreadBadge(
+                    holder.unreadCount,
+                    item.unReadCount,
+                    muted = !item.chatRoomMuteFlag
+            )
+        } else {
+            //不是免打扰的群
+            if (item.chatRoomMuteFlag) {
 
-            if (item.unReadCount > 0) {
-                holder.unreadCount.background = DrawableMaker.getRedCircleDrawable()
-                if (item.unReadCount > 99) holder.unreadCount.text = "…"
-                else holder.unreadCount.text = item.unReadCount.toString()
+                holder.mute.visibility = View.GONE
+                holder.unreadMark.background = BitmapDrawable(mContext.resources)
+
+                if (item.unReadCount > 0) {
+                    holder.unreadCount.background = DrawableMaker.getRedCircleDrawable()
+                    if (item.unReadCount > 99) holder.unreadCount.text = "…"
+                    else holder.unreadCount.text = item.unReadCount.toString()
+                } else {
+                    holder.unreadCount.background = BitmapDrawable(mContext.resources)
+                    holder.unreadCount.text = ""
+                }
+
+
             } else {
+                holder.mute.visibility = View.VISIBLE
                 holder.unreadCount.background = BitmapDrawable(mContext.resources)
                 holder.unreadCount.text = ""
+
+                if (item.unReadCount > 0) holder.unreadMark.background = DrawableMaker.getRedCircleDrawable()
+                else holder.unreadMark.background = BitmapDrawable(mContext.resources)
+
             }
-
-
-        } else {
-            holder.mute.visibility = View.VISIBLE
-            holder.unreadCount.background = BitmapDrawable(mContext.resources)
-            holder.unreadCount.text = ""
-
-            if (item.unReadCount > 0) holder.unreadMark.background = DrawableMaker.getRedCircleDrawable()
-            else holder.unreadMark.background = BitmapDrawable(mContext.resources)
-
         }
 
         try {
@@ -197,6 +215,41 @@ class ChatRoomRecyclerViewAdapter constructor(
     }
 
     companion object {
+        private const val PLAY_BADGE_COUNT_SIZE_DP = 18f
+        private const val PLAY_BADGE_DOT_SIZE_DP = 10f
+
+        /**
+         * Play 版官方只认 iq5.s.g 这一个角标 TextView，因此免打扰红点也复用 unreadCount：
+         * 免打扰=10dp 红点无文字；非免打扰=18dp 红圈显示数字；未读=0 隐藏清空。
+         */
+        fun applyPlayUnreadBadge(textView: TextView, unreadCount: Int, muted: Boolean) {
+            val sizePx = ScreenUtils.dip2px(
+                    textView.context,
+                    if (muted) PLAY_BADGE_DOT_SIZE_DP else PLAY_BADGE_COUNT_SIZE_DP
+            )
+            val params = textView.layoutParams
+            if (params != null && (params.width != sizePx || params.height != sizePx)) {
+                params.width = sizePx
+                params.height = sizePx
+                textView.layoutParams = params
+            }
+            if (unreadCount <= 0) {
+                textView.text = ""
+                textView.background = BitmapDrawable(textView.resources)
+                textView.visibility = View.INVISIBLE
+                return
+            }
+            textView.background = DrawableMaker.getRedCircleDrawable()
+            textView.visibility = View.VISIBLE
+            textView.text = if (muted) {
+                ""
+            } else if (unreadCount > 99) {
+                "…"
+            } else {
+                unreadCount.toString()
+            }
+        }
+
         /**
          * 微信 8.0.81 官方的头像加载器：com.tencent.mm.pluginsdk.ui.u
          *   static void b(ImageView, String username, float, boolean)
